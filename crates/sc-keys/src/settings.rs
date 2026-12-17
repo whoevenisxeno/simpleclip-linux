@@ -71,7 +71,7 @@ mod tests {
         let m = manifest();
         assert_eq!(m.name, "keys");
         assert_eq!(m.version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(m.exe_name(), "sc-keys.exe");
+        assert_eq!(m.exe_name(), "sc-keys");
         assert!(m.background);
         let s = Settings::read(&m, &Map::new());
         assert_eq!(

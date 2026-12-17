@@ -573,7 +573,7 @@ mod tests {
     fn after_an_edit_add_ons_can_offer_and_compressed_clips_are_not_compressed_again() {
         let vault = Home {
             addon: "share".into(),
-            exe: "sc-share.exe".into(),
+            exe: "sc-share".into(),
             button: sc_core::store::Button {
                 id: "vault".into(),
                 label: "Send to vault".into(),

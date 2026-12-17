@@ -2,8 +2,8 @@
   "name": "voice",
   "version": "1.3.0",
   "title": "Clip that",
-  "about": "Say \"simple clip that\", or your own phrase, and it saves a clip. Works offline with Windows speech recognition.",
-  "exe": "sc-voice.exe",
+  "about": "Say \"simple clip that\", or your own phrase, and it saves a clip. Works offline: the listening happens on your computer.",
+  "exe": "sc-voice",
   "min_app": "7.4.0",
   "background": true,
   "settings": [

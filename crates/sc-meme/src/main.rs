@@ -1,5 +1,3 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
 use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
 use sc_core::edit::{Overlay, Plan};
 use serde_json::json;
@@ -7,17 +5,31 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const FONTS: &[&str] = &["impact.ttf", "arialbd.ttf"];
 const MAX_LINES: usize = 2;
 const MARGIN: f32 = 0.03;
 const MIN_PX: f32 = 12.0;
 const EMPTY: &str = "Type some top or bottom text first.";
 
-fn fonts_dir() -> PathBuf {
-    std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("Fonts")
+/// Anton (SIL OFL), built in: the classic meme look when Impact is not
+/// installed, which on Linux it usually is not.
+static ANTON: &[u8] = include_bytes!("../../../assets/fonts/Anton-Regular.ttf");
+
+/// Where Impact lands when someone installs Microsoft's core fonts.
+fn impact_paths() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = vec![
+        "/usr/share/fonts/TTF".into(),
+        "/usr/share/fonts/truetype/msttcorefonts".into(),
+        "/usr/share/fonts/msttcore".into(),
+        "/usr/share/fonts/msttcorefonts".into(),
+        "/usr/share/fonts/corefonts".into(),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        dirs.push(home.join(".local/share/fonts"));
+        dirs.push(home.join(".fonts"));
+    }
+    dirs.iter()
+        .flat_map(|d| ["impact.ttf", "Impact.ttf"].map(|n| d.join(n)))
+        .collect()
 }
 
 fn load(path: &Path) -> Option<FontVec> {
@@ -25,21 +37,10 @@ fn load(path: &Path) -> Option<FontVec> {
 }
 
 fn font() -> Option<FontVec> {
-    let dir = fonts_dir();
-    FONTS.iter().find_map(|n| load(&dir.join(n))).or_else(|| {
-        let mut all: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("ttf"))
-            })
-            .collect();
-        all.sort();
-        all.iter().find_map(|p| load(p))
-    })
+    impact_paths()
+        .iter()
+        .find_map(|p| load(p))
+        .or_else(|| FontVec::try_from_vec(ANTON.to_vec()).ok())
 }
 
 fn stroke(size: f32) -> f32 {
@@ -275,7 +276,7 @@ fn make(clip: &Path, top: &str, bottom: &str) -> Result<PathBuf, String> {
     if !clip.is_file() {
         return Err("That clip could not be found.".into());
     }
-    let font = font().ok_or("No usable font was found in the Windows Fonts folder.")?;
+    let font = font().ok_or("The caption font could not be read.")?;
     let info = sc_ffmpeg::media_info(clip).map_err(plain)?;
     let mut plan = Plan::whole(info.duration);
     let (w, h) = plan.output_size(info.width, info.height);
@@ -392,7 +393,7 @@ mod tests {
             return;
         };
         let (w, h) = (400u32, 200u32);
-        let ov = caption(&font, w, h, "hello", "");
+        let ov = caption(&font, w, h, "hello there", "");
         let px = |x: u32, y: u32| {
             let i = ((y * w + x) * 4) as usize;
             [ov.rgba[i], ov.rgba[i + 3]]
@@ -406,7 +407,12 @@ mod tests {
             .flat_map(|y| (0..w).map(move |x| (x, y)))
             .find(|(x, y)| px(*x, *y) == [255, 255])
             .unwrap();
-        let r = stroke(fit("HELLO", w as f32, h as f32, |s, p| advance(&font, s, p)).0);
+        let r = stroke(
+            fit("HELLO THERE", w as f32, h as f32, |s, p| {
+                advance(&font, s, p)
+            })
+            .0,
+        );
         let reach = r.ceil() as u32 + 2;
         assert!(y > reach + 2);
         let black = (1..=reach)
@@ -427,8 +433,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&r).unwrap()["error"], EMPTY);
         let r = reply(make(Path::new("missing.mp4"), "TOP", ""));
         assert!(serde_json::from_str::<Value>(&r).unwrap()["error"].is_string());
-        let v: Value = serde_json::from_str(&reply(Ok(PathBuf::from(r"C:\a b\c.mp4")))).unwrap();
-        assert_eq!(v["open"], r"C:\a b\c.mp4");
+        let v: Value = serde_json::from_str(&reply(Ok(PathBuf::from("/a b/c.mp4")))).unwrap();
+        assert_eq!(v["open"], "/a b/c.mp4");
     }
 
     #[test]

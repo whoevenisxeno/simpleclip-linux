@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const EVENTS_EXE: &str = "sc-events.exe";
+pub const EVENTS_EXE: &str = "sc-events";
 pub const EVENTS_ZIP_SUFFIX: &str = "-events.zip";
 pub const MANIFEST: &str = "manifest.json";
 pub const STATUS: &str = "status.json";

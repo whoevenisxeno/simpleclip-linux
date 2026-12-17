@@ -1,5 +1,3 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
 use sc_core::store::{self, Manifest};
 use serde_json::json;
 use std::path::{Path, PathBuf};

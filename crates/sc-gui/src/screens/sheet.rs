@@ -968,7 +968,7 @@ mod tests {
         button.ask[1].hint = "Bottom line".into();
         Home {
             addon: "meme".into(),
-            exe: PathBuf::from("sc-meme.exe"),
+            exe: PathBuf::from("sc-meme"),
             button,
         }
     }

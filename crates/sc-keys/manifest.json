@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "title": "Key overlay",
   "about": "Adds the keys and mouse buttons you press to your clips, right after each one is saved. Nothing shows on your screen unless you want it to.",
-  "exe": "sc-keys.exe",
+  "exe": "sc-keys",
   "min_app": "7.3.0",
   "background": true,
   "settings": [

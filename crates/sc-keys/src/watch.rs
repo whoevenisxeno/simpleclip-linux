@@ -8,8 +8,6 @@ use std::time::{Duration, Instant};
 
 const LOOK: Duration = Duration::from_millis(500);
 const SHOW_FOR: Duration = Duration::from_secs(12);
-const NO_WINDOW: u32 = 0x0800_0000;
-const BELOW_NORMAL: u32 = 0x0000_4000;
 
 static NOTE: Mutex<Option<(String, Option<Instant>)>> = Mutex::new(None);
 
@@ -45,7 +43,6 @@ fn name_of(p: &Path) -> String {
 }
 
 fn helper(dir: &Path, clip: &Path, start: f64, events: &[tape::Event]) -> Result<Outcome, String> {
-    use std::os::windows::process::CommandExt;
     let work = dir.join("work");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let list = work.join("events.txt");
@@ -63,7 +60,6 @@ fn helper(dir: &Path, clip: &Path, start: f64, events: &[tape::Event]) -> Result
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .creation_flags(NO_WINDOW | BELOW_NORMAL)
         .output();
     let _ = std::fs::remove_file(&list);
     let out = out.map_err(|e| format!("the helper could not start: {e}"))?;

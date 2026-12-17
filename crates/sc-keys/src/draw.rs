@@ -1,18 +1,11 @@
 use crate::layout::{Board, Cap, Layout, DOWN, LEFT, RIGHT, UP};
 use crate::look::{mix, Look, Paint, Theme};
 use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
-use std::path::PathBuf;
-
-const FONTS: &[&str] = &["segoeuib.ttf", "segoeui.ttf", "arialbd.ttf", "arial.ttf"];
+/// SimpleClip's own semibold, built in so the labels look the same everywhere.
+static LABEL: &[u8] = include_bytes!("../../../assets/fonts/Geist-600.ttf");
 
 pub fn font() -> Option<FontVec> {
-    let dir = std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("Fonts");
-    FONTS
-        .iter()
-        .find_map(|n| FontVec::try_from_vec(std::fs::read(dir.join(n)).ok()?).ok())
+    FontVec::try_from_vec(LABEL.to_vec()).ok()
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

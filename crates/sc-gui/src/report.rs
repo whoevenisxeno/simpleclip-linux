@@ -49,7 +49,8 @@ pub fn open_folder(dir: &Path) {
 /// Words that identify the person and so are left out of the report.
 fn secrets() -> Vec<String> {
     let mut out = Vec::new();
-    for var in ["HOME"] {
+    {
+        let var = "HOME";
         if let Ok(v) = std::env::var(var) {
             out.push(v);
         }

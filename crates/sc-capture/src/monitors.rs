@@ -95,27 +95,21 @@ mod wl {
                     m.y = y;
                 }
                 wl_output::Event::Mode {
-                    flags,
+                    flags: WEnum::Value(f),
                     width,
                     height,
                     refresh,
-                } => {
-                    if let WEnum::Value(f) = flags {
-                        if f.contains(wl_output::Mode::Current) {
-                            m.width = width.max(0) as u32;
-                            m.height = height.max(0) as u32;
-                            m.refresh_mhz = refresh.max(0) as u32;
-                        }
-                    }
+                } if f.contains(wl_output::Mode::Current) => {
+                    m.width = width.max(0) as u32;
+                    m.height = height.max(0) as u32;
+                    m.refresh_mhz = refresh.max(0) as u32;
                 }
                 wl_output::Event::Name { name } => {
                     m.id = name.clone();
                     m.name = name;
                 }
-                wl_output::Event::Description { description } => {
-                    if !description.is_empty() {
-                        m.name = format!("{} ({description})", m.id);
-                    }
+                wl_output::Event::Description { description } if !description.is_empty() => {
+                    m.name = format!("{} ({description})", m.id);
                 }
                 _ => {}
             }

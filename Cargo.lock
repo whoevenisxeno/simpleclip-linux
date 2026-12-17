@@ -3387,6 +3387,7 @@ name = "sc-keys"
 version = "2.0.0"
 dependencies = [
  "ab_glyph",
+ "libc",
  "png 0.18.1",
  "sc-core",
  "sc-ffmpeg",
@@ -3394,7 +3395,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "windows 0.62.2",
+ "x11rb",
 ]
 
 [[package]]

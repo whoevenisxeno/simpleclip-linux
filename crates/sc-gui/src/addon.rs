@@ -837,7 +837,7 @@ impl Shop {
             entry(
                 "voice",
                 "Clip that",
-                "Say \u{201C}simple clip that\u{201D} and it saves a clip. Works offline with Windows speech recognition.",
+                "Say \u{201C}simple clip that\u{201D} and it saves a clip. Works offline: the listening happens on your computer.",
                 "1.0.0",
             ),
             entry(
@@ -874,7 +874,7 @@ impl Shop {
                 name: "keys".into(),
                 version: "1.0.0".into(),
                 title: "Key overlay".into(),
-                exe: "sc-keys.exe".into(),
+                exe: "sc-keys".into(),
                 background: true,
                 settings: vec![
                     set(
@@ -916,7 +916,7 @@ impl Shop {
                 name: "meme".into(),
                 version: "1.0.0".into(),
                 title: "Meme captions".into(),
-                exe: "sc-meme.exe".into(),
+                exe: "sc-meme".into(),
                 buttons: vec![meme_button()],
                 ..Default::default()
             },
@@ -927,7 +927,7 @@ impl Shop {
                 name: "voice".into(),
                 version: "1.2.0".into(),
                 title: "Clip that".into(),
-                exe: "sc-voice.exe".into(),
+                exe: "sc-voice".into(),
                 background: true,
                 settings: vec![set(
                     "phrase",
@@ -960,7 +960,7 @@ impl Shop {
                 name: "roulette".into(),
                 version: "1.0.0".into(),
                 title: "Clip roulette".into(),
-                exe: "sc-roulette.exe".into(),
+                exe: "sc-roulette".into(),
                 buttons: vec![Button {
                     id: "spin".into(),
                     label: "Clip roulette".into(),
@@ -1189,7 +1189,7 @@ mod tests {
             Manifest {
                 name: id.into(),
                 version: version.into(),
-                exe: format!("sc-{id}.exe"),
+                exe: format!("sc-{id}"),
                 ..Default::default()
             },
         )
@@ -1314,10 +1314,7 @@ mod tests {
         let got = home_buttons(&all, &values);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].button.id, "spin");
-        assert_eq!(
-            got[0].exe,
-            PathBuf::from("roulette").join("sc-roulette.exe")
-        );
+        assert_eq!(got[0].exe, PathBuf::from("roulette").join("sc-roulette"));
         let clips = buttons_at(&all, &values, "clips");
         assert_eq!(clips.len(), 1);
         assert_eq!(clips[0].button.id, "x");
@@ -1471,12 +1468,12 @@ mod tests {
         let root = temp("remove");
         let dir = root.join("voice");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("sc-voice.exe"), b"x").unwrap();
+        std::fs::write(dir.join("sc-voice"), b"x").unwrap();
         std::fs::create_dir_all(store::staged_of(&root, "voice")).unwrap();
         let m = Manifest {
             name: "voice".into(),
             version: "1.0.0".into(),
-            exe: "sc-voice.exe".into(),
+            exe: "sc-voice".into(),
             background: true,
             ..Default::default()
         };

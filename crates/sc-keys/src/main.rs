@@ -1,10 +1,6 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
+mod lin;
 mod parent;
-#[cfg(windows)]
 mod watch;
-#[cfg(windows)]
-mod win;
 
 use sc_core::store;
 use sc_keys::settings::{self, Settings};
@@ -54,7 +50,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--version") {
-        attach_console();
         println!("{VERSION}");
         return;
     }
@@ -76,7 +71,7 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     if let Some(clip) = options.clip.as_ref() {
-        attach_console();
+        be_nice();
         let done = burn_one(&dir, clip, &options);
         println!("{}", burn::report(&done));
         return;
@@ -87,26 +82,16 @@ fn main() {
     tracing::info!("sc-keys stopping");
 }
 
-#[cfg(windows)]
 fn run(dir: &Path, parent: Option<u32>) {
-    win::run(dir, parent);
+    lin::run(dir, parent);
 }
 
-#[cfg(not(windows))]
-fn run(dir: &Path, _parent: Option<u32>) {
-    let _ = store::write_status(dir, "Off");
-}
-
-#[cfg(windows)]
-fn attach_console() {
-    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+/// Adding keys to a clip is background work: let the game have the processor.
+fn be_nice() {
     unsafe {
-        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
     }
 }
-
-#[cfg(not(windows))]
-fn attach_console() {}
 
 fn init_logging(dir: &Path) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     let logs = dir.parent()?.parent()?.join("logs");

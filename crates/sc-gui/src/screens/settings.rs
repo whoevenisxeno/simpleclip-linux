@@ -2576,7 +2576,7 @@ mod addon_shop_tests {
         Manifest {
             name: id.into(),
             version: version.into(),
-            exe: format!("sc-{id}.exe"),
+            exe: format!("sc-{id}"),
             ..Default::default()
         }
     }
@@ -2672,8 +2672,7 @@ mod addon_shop_tests {
         assert!(h.has("Remove"));
         assert!(h.has("Counter-Strike 2"));
         assert!(h.has("Connected to the game"));
-        assert!(h.has("League of Legends"));
-        assert!(h.has("In a match"));
+        assert!(h.has("Dota 2"));
         assert!(h.has("Save a clip at"));
         assert!(h.has("Clip length"));
         assert!(!h.has("Install…"));

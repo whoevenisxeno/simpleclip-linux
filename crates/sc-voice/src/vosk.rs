@@ -438,7 +438,9 @@ pub fn parse_wav(bytes: &[u8]) -> Option<Vec<i16>> {
                 (1, 16) => body
                     .chunks_exact(2 * channels as usize)
                     .map(|f| {
-                        f.chunks_exact(2)
+                        f.as_chunks::<2>()
+                            .0
+                            .iter()
                             .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
                             .sum::<f32>()
                             / channels as f32
@@ -447,7 +449,9 @@ pub fn parse_wav(bytes: &[u8]) -> Option<Vec<i16>> {
                 (3, 32) => body
                     .chunks_exact(4 * channels as usize)
                     .map(|f| {
-                        f.chunks_exact(4)
+                        f.as_chunks::<4>()
+                            .0
+                            .iter()
                             .map(|s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
                             .sum::<f32>()
                             / channels as f32
@@ -522,7 +526,9 @@ mod mic {
                     return;
                 };
                 let samples: Vec<i16> = bytes
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|s| i16::from_le_bytes([s[0], s[1]]))
                     .collect();
                 // Dropped rather than waited for: never hold PipeWire up.

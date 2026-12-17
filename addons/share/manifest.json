@@ -3,7 +3,7 @@
   "version": "2.11.0",
   "title": "Clip sharing",
   "about": "Send clips straight to a friend, peer to peer, or to a private vault server. Nothing opens until you say so.",
-  "exe": "sc-share.exe",
+  "exe": "sc-share",
   "min_app": "7.4.0",
   "background": false,
   "buttons": [

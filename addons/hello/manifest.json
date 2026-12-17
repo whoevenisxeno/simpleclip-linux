@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "title": "Hello",
   "about": "A starter add-on: one button on a clip.",
-  "exe": "sc-hello.exe",
+  "exe": "sc-hello",
   "min_app": "7.2.0",
   "background": false,
   "buttons": [
