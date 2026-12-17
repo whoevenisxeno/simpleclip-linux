@@ -9,6 +9,28 @@ use std::path::PathBuf;
 pub const IPC_VERSION: u32 = 1;
 
 pub const DEFAULT_SOCKET_NAME: &str = "simpleclip.sock";
+
+/// The daemon's socket. `SC_SOCKET` wins. A test copy (`SC_HOME` set) gets a
+/// socket of its own, because the socket is abstract and would otherwise reach
+/// the real daemon from any sandbox.
+pub fn socket_name() -> String {
+    if let Ok(name) = std::env::var("SC_SOCKET") {
+        return name;
+    }
+    match std::env::var_os("SC_HOME").filter(|v| !v.is_empty()) {
+        Some(home) => sandbox_socket(std::path::Path::new(&home)),
+        None => DEFAULT_SOCKET_NAME.to_string(),
+    }
+}
+
+fn sandbox_socket(home: &std::path::Path) -> String {
+    // FNV-1a: stable across runs and builds, unlike the std hasher.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in home.as_os_str().as_encoded_bytes() {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("simpleclip-{h:016x}.sock")
+}
 /// One message is one line. A longer one is refused instead of being read into
 /// memory without end.
 const MAX_LINE: u64 = 32 * 1024 * 1024;
@@ -188,6 +210,14 @@ pub fn read_message<R: BufRead, T: for<'de> Deserialize<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_copy_never_shares_the_real_socket() {
+        let a = sandbox_socket(std::path::Path::new("/tmp/a"));
+        assert_ne!(a, DEFAULT_SOCKET_NAME);
+        assert_eq!(a, sandbox_socket(std::path::Path::new("/tmp/a")));
+        assert_ne!(a, sandbox_socket(std::path::Path::new("/tmp/b")));
+    }
 
     #[test]
     fn a_region_without_a_tint_still_reads() {

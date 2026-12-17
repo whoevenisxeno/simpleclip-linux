@@ -135,8 +135,14 @@ fn bump_rows(ctx: &egui::Context) {
 }
 
 pub fn matches_query(ctx: &egui::Context, texts: &[&str]) -> bool {
-    let q = search_query(ctx);
-    q.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&q))
+    let q = spelling(&search_query(ctx));
+    q.is_empty() || texts.iter().any(|t| spelling(t).contains(&q))
+}
+
+/// Lower case, with British and American spellings made the same, so
+/// "color" finds "Accent colour".
+fn spelling(text: &str) -> String {
+    text.to_lowercase().replace("colour", "color")
 }
 
 pub struct Section<'a> {
@@ -1622,6 +1628,12 @@ mod row_tests {
         }
         assert!(h.has("Label"));
         assert!(h.has("Short hint"));
+    }
+
+    #[test]
+    fn settings_search_ignores_colour_spelling() {
+        assert_eq!(spelling("Accent Colour"), spelling("accent color"));
+        assert!(spelling("Accent colour").contains(&spelling("color")));
     }
 
     #[test]

@@ -2,6 +2,18 @@
 
 Versions: a big update raises the first number, a minor update the middle one, and a bug fix the last one.
 
+## Unreleased
+
+### Fixed
+- A test copy of SimpleClip (with `SC_HOME` set) starts its own recorder instead of talking to the one you have running.
+- Home no longer says "You're covered" when nothing is being recorded. It says "Needs permission" and offers a "Choose screen" button, or "Not recording".
+- Choosing the Balanced, Light or Sharp preset no longer turns your microphone, desktop sound or cursor back on.
+- Clips that start with a fade in get a thumbnail from inside the clip, not a black one.
+- In a narrow window the Clips toolbar buttons move to their own row instead of covering the tabs.
+- The setup guide, opened again from the sidebar, can be closed with a Close button or Esc.
+- A custom bitrate shows as "25 Mbps", like the bitrate field. "Colour" is spelled one way throughout, and Settings search finds it either way.
+- `sc --help` describes every command, and saving with nothing recording says "Nothing is being recorded right now".
+
 ## 8.9.0
 
 SimpleClip for Linux catches up with SimpleClip for Windows 8.9.0. The Linux version was 1.0.0 (Windows 5.0.2); it now has everything Windows has, and takes its version number. The entries below 8.9.0 are the Windows releases this includes.

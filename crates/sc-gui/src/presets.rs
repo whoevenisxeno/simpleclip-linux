@@ -15,6 +15,10 @@ pub struct Preset {
     pub keyframe_secs: u32,
     pub gpu_convert: bool,
     pub max_height: Option<u32>,
+    /// The ones that come with the app only set quality and length; they leave
+    /// the microphone, the desktop sound and the cursor as the user chose them.
+    #[serde(skip)]
+    pub built_in: bool,
 }
 
 pub fn built_in() -> Vec<Preset> {
@@ -30,6 +34,7 @@ pub fn built_in() -> Vec<Preset> {
         keyframe_secs: 2,
         gpu_convert: true,
         max_height: None,
+        built_in: true,
     };
     vec![
         Preset {
@@ -66,19 +71,22 @@ pub fn capture(cfg: &Config, name: &str) -> Preset {
         keyframe_secs: ((cfg.encode.gop_frames + fps / 2) / fps).max(1),
         gpu_convert: cfg.encode.gpu_convert,
         max_height: cfg.encode.max_height,
+        built_in: false,
     }
 }
 
 pub fn apply(p: &Preset, cfg: &mut Config) {
     cfg.capture.target_fps = p.fps.clamp(1, 240);
-    cfg.capture.show_cursor = p.cursor;
-    cfg.audio.desktop_enabled = p.desktop_sound;
-    cfg.audio.mic_enabled = p.mic;
-    cfg.audio.tracks = if p.separate_tracks {
-        AudioTracks::Separate
-    } else {
-        AudioTracks::Mixed
-    };
+    if !p.built_in {
+        cfg.capture.show_cursor = p.cursor;
+        cfg.audio.desktop_enabled = p.desktop_sound;
+        cfg.audio.mic_enabled = p.mic;
+        cfg.audio.tracks = if p.separate_tracks {
+            AudioTracks::Separate
+        } else {
+            AudioTracks::Mixed
+        };
+    }
     cfg.buffer.replay_duration_secs = p.replay_secs.clamp(1, 300);
     cfg.encode.bitrate_kbps = p.bitrate_kbps.clamp(1_000, 100_000);
     cfg.encode.gop_frames = (p.keyframe_secs.max(1) * cfg.capture.target_fps).max(1);
@@ -155,6 +163,27 @@ mod tests {
         assert_eq!(cfg.audio.desktop_device, "Headphones");
         assert_eq!(cfg.general.theme, "ember");
         assert_eq!(cfg.hotkeys.save, "CTRL+G");
+    }
+
+    #[test]
+    fn built_in_presets_keep_the_users_mic_sound_and_cursor() {
+        let mut cfg = Config::default();
+        cfg.audio.mic_enabled = false;
+        cfg.audio.desktop_enabled = false;
+        cfg.capture.show_cursor = false;
+        cfg.audio.tracks = AudioTracks::Separate;
+        for p in built_in() {
+            apply(&p, &mut cfg);
+            assert!(!cfg.audio.mic_enabled, "{} turned the mic on", p.name);
+            assert!(!cfg.audio.desktop_enabled, "{}", p.name);
+            assert!(!cfg.capture.show_cursor, "{}", p.name);
+            assert_eq!(cfg.audio.tracks, AudioTracks::Separate, "{}", p.name);
+        }
+        // A preset the user saved brings back exactly what it captured.
+        let mut mine = capture(&Config::default(), "Mine");
+        mine.mic = true;
+        apply(&mine, &mut cfg);
+        assert!(cfg.audio.mic_enabled);
     }
 
     #[test]

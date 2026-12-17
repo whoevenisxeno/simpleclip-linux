@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn socket_name() -> String {
-    std::env::var("SC_SOCKET").unwrap_or_else(|_| ipc::DEFAULT_SOCKET_NAME.to_string())
+    ipc::socket_name()
 }
 
 pub fn request(req: Request) -> Result<Response> {

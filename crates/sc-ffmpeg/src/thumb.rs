@@ -50,7 +50,13 @@ fn decode(path: &Path, max_width: u32, target: Target) -> Result<(u32, u32, Vec<
 
     let (seek_us, want_secs) = match target {
         Target::First => (None, None),
-        Target::Quarter => (Some(ictx.duration() / 4), None),
+        // Decode on to the quarter mark itself: the seek lands on the keyframe
+        // before it, which in a short clip is often its first (black, after a
+        // fade in) frame.
+        Target::Quarter => {
+            let us = ictx.duration() / 4;
+            (Some(us), Some(us as f64 / ff::ffi::AV_TIME_BASE as f64))
+        }
         Target::At(s) => (Some((s * ff::ffi::AV_TIME_BASE as f64) as i64), Some(s)),
     };
     if let Some(t) = seek_us.filter(|t| *t > 0) {
@@ -119,6 +125,28 @@ fn decode(path: &Path, max_width: u32, target: Target) -> Result<(u32, u32, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_thumbnail_comes_from_a_quarter_in_not_the_first_frame() {
+        let dir = std::env::temp_dir().join(format!("sc-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("fade.mp4");
+        // Black for the first second, then white; one keyframe at the start.
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=white:s=64x64:r=30:d=4,fade=in:st=0:d=1")
+            .args(["-g", "300", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg CLI missing; skipped");
+            return;
+        }
+        let (_, _, rgb) = thumbnail(&clip, 64).unwrap();
+        let mean = rgb.iter().map(|b| *b as u64).sum::<u64>() / rgb.len() as u64;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(mean > 200, "thumbnail is dark (mean {mean})");
+    }
 
     #[test]
     fn missing_file_is_an_error() {

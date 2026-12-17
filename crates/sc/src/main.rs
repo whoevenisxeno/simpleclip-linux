@@ -13,27 +13,40 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Save the replay buffer as a clip.
     Save {
+        /// Keep only this many of the last seconds.
         #[arg(long)]
         last: Option<u32>,
     },
+    /// Save a picture of the screen.
     Screenshot,
+    /// Start a recording that keeps going until `sc stop`.
     Record,
+    /// Stop the recording started with `sc record`.
     Stop,
+    /// Show what the recorder is doing.
     Status {
+        /// Print it as JSON.
         #[arg(long)]
         json: bool,
     },
+    /// Stop keeping the buffer until `sc resume`.
     Pause,
+    /// Keep the buffer again after `sc pause`.
     Resume,
+    /// Close the recorder.
     Quit,
+    /// Make a picture of a clip.
     Thumbnail {
         path: std::path::PathBuf,
         #[arg(long, default_value_t = 480)]
         width: u32,
+        /// The second to take it from (default: a quarter in).
         #[arg(long)]
         at: Option<f64>,
     },
+    /// Save a copy of a clip cut to the given seconds.
     Trim {
         path: std::path::PathBuf,
         #[arg(long, default_value_t = 0.0)]
@@ -41,14 +54,17 @@ enum Command {
         #[arg(long)]
         end: f64,
     },
+    /// Save a smaller copy of a clip that fits under a size.
     Compress {
         path: std::path::PathBuf,
+        /// The most it may weigh, in MB.
         #[arg(long, default_value_t = 10)]
         mb: u32,
         #[arg(long)]
         height: Option<u32>,
         #[arg(long)]
         fps: Option<u32>,
+        /// Leave the sound out.
         #[arg(long)]
         mute: bool,
     },
@@ -58,12 +74,12 @@ enum Command {
     ChooseScreen,
     /// Run one of your own shortcuts (Settings > Hotkeys > More shortcuts),
     /// counting from 0.
-    Shortcut {
-        index: u32,
-    },
+    Shortcut { index: u32 },
     /// List displays that can be captured.
     Monitors,
+    /// List speakers and microphones that can be recorded.
     AudioDevices,
+    /// Show a sample save card.
     TestNotification,
 }
 

@@ -885,8 +885,39 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
     render_groups(app, ui, groups, by);
 }
 
+/// Width the four buttons at the right of the toolbar need (they are wider
+/// as words when the icon font is missing).
+fn tool_buttons_w(ui: &Ui) -> f32 {
+    let each = if theme::has_icons(ui.ctx()) {
+        32.0
+    } else {
+        54.0
+    };
+    4.0 * each + 3.0 * 10.0 + 8.0
+}
+
+fn tool_buttons(app: &mut ScApp, ui: &mut Ui, dir: &Path) {
+    if widgets::icon_button(ui, icon::FOLDER, "Open", "Open clips folder", false).clicked() {
+        let _ = std::fs::create_dir_all(dir);
+        open_path(dir);
+    }
+    if widgets::icon_button(ui, icon::REFRESH, "Refresh", "Refresh", false).clicked() {
+        app.gallery.scanned = None;
+    }
+    if widgets::icon_button(ui, icon::TAG, "Tags", "Manage bookmarks", false).clicked() {
+        app.sheet.manage = true;
+    }
+    if widgets::icon_button(ui, icon::ADD, "Folder", "New folder", false).clicked() {
+        app.sheet.folder_dialog = Some(crate::screens::sheet::FolderDialog {
+            name: String::new(),
+            move_clip: None,
+        });
+    }
+}
+
 fn toolbar(app: &mut ScApp, ui: &mut Ui, dir: &Path, clips: &[Clip]) {
     let p = pal_ui(ui);
+    let mut wrapped = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         egui::Frame::none()
@@ -930,26 +961,27 @@ fn toolbar(app: &mut ScApp, ui: &mut Ui, dir: &Path, clips: &[Clip]) {
         if changed {
             app.gallery.only = None;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, icon::FOLDER, "Open", "Open clips folder", false).clicked()
-            {
-                let _ = std::fs::create_dir_all(dir);
-                open_path(dir);
-            }
-            if widgets::icon_button(ui, icon::REFRESH, "Refresh", "Refresh", false).clicked() {
-                app.gallery.scanned = None;
-            }
-            if widgets::icon_button(ui, icon::TAG, "Tags", "Manage bookmarks", false).clicked() {
-                app.sheet.manage = true;
-            }
-            if widgets::icon_button(ui, icon::ADD, "Folder", "New folder", false).clicked() {
-                app.sheet.folder_dialog = Some(crate::screens::sheet::FolderDialog {
-                    name: String::new(),
-                    move_clip: None,
-                });
-            }
-        });
+        // Not enough room beside the tabs: the buttons get a row of their own
+        // instead of being drawn over them.
+        if ui.available_width() >= tool_buttons_w(ui) {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                tool_buttons(app, ui, dir)
+            });
+        } else {
+            wrapped = true;
+        }
     });
+    if wrapped {
+        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 32.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                tool_buttons(app, ui, dir)
+            },
+        );
+    }
 
     let by = app.gallery.group;
     if by == GroupBy::Date {

@@ -99,7 +99,9 @@ impl Daemon {
             return Err("buffering is paused".into());
         }
         let guard = self.pipeline.lock().unwrap();
-        let p = guard.as_ref().ok_or("capture is not running")?;
+        let p = guard
+            .as_ref()
+            .ok_or("Nothing is being recorded right now")?;
         let cfg = self.config.read().unwrap();
         let secs = last_secs.unwrap_or(cfg.buffer.replay_duration_secs);
         let app = crate::naming::foreground_app();
@@ -132,7 +134,9 @@ impl Daemon {
 
     pub fn screenshot(&self) -> Result<PathBuf, String> {
         let guard = self.pipeline.lock().unwrap();
-        let p = guard.as_ref().ok_or("capture is not running")?;
+        let p = guard
+            .as_ref()
+            .ok_or("Nothing is being recorded right now")?;
         let cfg = self.config.read().unwrap();
         let app = crate::naming::foreground_app();
         let path = crate::naming::screenshot_path(&cfg, app.as_deref());

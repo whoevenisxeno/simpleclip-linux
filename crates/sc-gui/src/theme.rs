@@ -108,6 +108,7 @@ pub mod icon {
     pub const SHARE: &str = p::SHARE_NETWORK;
     pub const SHUFFLE: &str = p::SHUFFLE;
     pub const TEXT: &str = p::TEXT_T;
+    pub const SCREEN: &str = p::MONITOR;
 }
 
 static GEIST: &[u8] = include_bytes!("../../../assets/fonts/Geist-400.ttf");

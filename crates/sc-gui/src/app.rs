@@ -795,6 +795,8 @@ impl ScApp {
                 let ready = (fill * s.buffer_secs as f32).round() as u32;
                 let sub = if s.state == Paused {
                     "Clipping is off".to_string()
+                } else if s.state == NeedsConsent {
+                    "Click to choose a screen".to_string()
                 } else if fill >= 0.995 {
                     format!("{} s ready", s.buffer_secs)
                 } else {
@@ -804,7 +806,9 @@ impl ScApp {
             }
             Link::Disconnected => (p.text_3, "Not running", "Start from Home".to_string(), None),
         };
-        egui::Frame::none()
+        let needs_consent = matches!(&self.link, Link::Connected(s)
+            if s.state == sc_core::capture::CaptureState::NeedsConsent);
+        let block = egui::Frame::none()
             .fill(p.card)
             .rounding(egui::Rounding::same(theme::radius::TILE))
             .stroke(egui::Stroke::new(1.0_f32, p.line))
@@ -828,6 +832,23 @@ impl ScApp {
                     ui.label(RichText::new(sub).size(11.5).color(p.text_2));
                 });
             });
+        if needs_consent {
+            // Opens the desktop's share dialog again, so a refused or closed
+            // dialog is not a dead end.
+            let click = ui
+                .interact(
+                    block.response.rect,
+                    ui.id().with("ask-screen"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Choose the screen to record");
+            if click.clicked() {
+                std::thread::spawn(|| {
+                    let _ = crate::daemon::request(sc_core::ipc::Request::ChooseScreen);
+                });
+            }
+        }
     }
 
     fn show_toast(&mut self, ctx: &egui::Context) {

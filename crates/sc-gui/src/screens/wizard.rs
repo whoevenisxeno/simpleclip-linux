@@ -14,6 +14,11 @@ const FOOTER: f32 = 64.0;
 
 pub fn view(app: &mut ScApp, ui: &mut Ui) {
     app.devices.ensure(&app.link);
+    // Opened again from the sidebar: Esc leaves, like the Close button.
+    if reopened(app) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.goto(Screen::Dashboard);
+        return;
+    }
     let step = app.wizard.step;
     frame(
         ui,
@@ -178,14 +183,14 @@ fn look(app: &mut ScApp, ui: &mut Ui) {
     heading(
         ui,
         "Choose a look",
-        "Pick the colors you like. SimpleClip is the default. You can change this any time in Settings.",
+        "Pick the colours you like. SimpleClip is the default. You can change this any time in Settings.",
     );
     let accent = app.cfg.general.accent.clone();
     widgets::theme_picker(ui, &mut app.cfg.general.theme, true, accent.as_deref());
     ui.add_space(16.0);
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Accent color")
+            RichText::new("Accent colour")
                 .font(FontId::new(14.0, theme::semibold()))
                 .color(p.text),
         );
@@ -299,9 +304,19 @@ fn ready(app: &mut ScApp, ui: &mut Ui) {
     );
 }
 
+/// The guide was finished before and has been opened again, so it can be left
+/// at any step (the first run has to reach the end).
+fn reopened(app: &ScApp) -> bool {
+    app.cfg.general.setup_complete
+}
+
 fn buttons(app: &mut ScApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
+        if reopened(app) && widgets::quiet_button(ui, None, "Close").clicked() {
+            app.goto(Screen::Dashboard);
+            return;
+        }
         if app.wizard.step > 0 && widgets::quiet_button(ui, None, "Back").clicked() {
             app.wizard.step -= 1;
         }

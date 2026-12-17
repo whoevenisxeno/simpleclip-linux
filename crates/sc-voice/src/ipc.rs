@@ -5,7 +5,7 @@ use std::io::BufReader;
 use std::path::PathBuf;
 
 fn socket_name() -> String {
-    std::env::var("SC_SOCKET").unwrap_or_else(|_| ipc::DEFAULT_SOCKET_NAME.to_string())
+    ipc::socket_name()
 }
 
 fn request(req: Request) -> Result<Response> {

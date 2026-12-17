@@ -43,7 +43,7 @@ fn online(app: &mut ScApp, ui: &mut Ui, s: &StatusReport) {
     let top = ui.cursor().top();
     let paused = s.state == CaptureState::Paused;
 
-    header(app, ui, paused, s.waiting);
+    header(app, ui, s.state, s.waiting);
     storage_warning(app, ui);
     hero(app, ui, s, paused);
     ui.add_space(22.0);
@@ -56,16 +56,17 @@ fn online(app: &mut ScApp, ui: &mut Ui, s: &StatusReport) {
     insights(app, ui);
 }
 
-fn header(app: &ScApp, ui: &mut Ui, paused: bool, waiting: bool) {
+fn header(app: &ScApp, ui: &mut Ui, state: CaptureState, waiting: bool) {
     let p = pal_ui(ui);
+    let paused = state == CaptureState::Paused;
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(if paused {
-                "Paused"
-            } else if waiting {
-                "Waiting for a game"
-            } else {
-                "You’re covered"
+            RichText::new(match state {
+                CaptureState::Paused => "Paused",
+                CaptureState::NeedsConsent => "Needs permission",
+                CaptureState::Stopped => "Not recording",
+                CaptureState::Active if waiting => "Waiting for a game",
+                CaptureState::Active => "You’re covered",
             })
             .font(FontId::new(28.0, theme::semibold()))
             .color(p.text),
@@ -469,7 +470,11 @@ fn hero(app: &mut ScApp, ui: &mut Ui, s: &StatusReport, paused: bool) {
                     .font(FontId::new(22.0, theme::semibold()))
                     .color(p.text),
             );
-            let line = if paused {
+            let consent = s.state == CaptureState::NeedsConsent;
+            let line = if consent {
+                "Nothing is being recorded yet. Choose the screen SimpleClip should keep."
+                    .to_string()
+            } else if paused {
                 "Nothing is being recorded, and no clips can be saved until you resume.".to_string()
             } else if s.waiting {
                 "Recording starts by itself when a game opens.".to_string()
@@ -483,6 +488,23 @@ fn hero(app: &mut ScApp, ui: &mut Ui, s: &StatusReport, paused: bool) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                 use widgets::Tone;
+                if consent {
+                    if widgets::sized_button(
+                        ui,
+                        Tone::Primary,
+                        Some(icon::SCREEN),
+                        "Choose screen",
+                        46.0,
+                    )
+                    .clicked()
+                    {
+                        // The desktop's own share dialog answers, not this request.
+                        std::thread::spawn(|| {
+                            let _ = crate::daemon::request(Request::ChooseScreen);
+                        });
+                    }
+                    return;
+                }
                 if !paused
                     && widgets::sized_button(ui, Tone::Primary, Some(icon::SAVE), "Save clip", 46.0)
                         .clicked()

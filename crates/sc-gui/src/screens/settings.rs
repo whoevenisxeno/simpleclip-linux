@@ -388,9 +388,19 @@ fn rail_item(ui: &mut Ui, label: &str, selected: bool, icon: Icon) -> egui::Resp
 }
 
 fn choice(ui: &mut Ui, value: &mut u32, options: &[(u32, &str)], suffix: &str) {
+    choice_labeled(ui, value, options, |v| format!("{v}{suffix}"));
+}
+
+/// Like `choice`, with its own wording for a value none of the options has.
+fn choice_labeled(
+    ui: &mut Ui,
+    value: &mut u32,
+    options: &[(u32, &str)],
+    other: impl Fn(u32) -> String,
+) {
     let mut opts: Vec<(u32, String)> = options.iter().map(|(v, l)| (*v, l.to_string())).collect();
     if !opts.iter().any(|(v, _)| v == value) {
-        opts.push((*value, format!("{value}{suffix}")));
+        opts.push((*value, other(*value)));
         opts.sort_by_key(|(v, _)| *v);
     }
     let refs: Vec<(u32, &str)> = opts.iter().map(|(v, l)| (*v, l.as_str())).collect();
@@ -644,6 +654,15 @@ fn device_combo(
         });
 }
 
+fn mbps_label(kbps: u32) -> String {
+    let mbps = kbps as f64 / 1000.0;
+    if mbps.fract() == 0.0 {
+        format!("{mbps:.0} Mbps")
+    } else {
+        format!("{mbps:.1} Mbps")
+    }
+}
+
 fn quality(app: &mut ScApp, ui: &mut Ui) {
     section(ui, None, |s| {
         {
@@ -667,7 +686,8 @@ fn quality(app: &mut ScApp, ui: &mut Ui) {
             "Video quality",
             Some(&quality_hint(app.cfg.encode.video_kbps())),
             |ui| {
-                choice(
+                // Same unit as the Bitrate field below.
+                choice_labeled(
                     ui,
                     &mut app.cfg.encode.bitrate_kbps,
                     &[
@@ -676,7 +696,7 @@ fn quality(app: &mut ScApp, ui: &mut Ui) {
                         (20_000, "High"),
                         (40_000, "Ultra"),
                     ],
-                    " kbps",
+                    mbps_label,
                 );
             },
         );
@@ -1894,7 +1914,7 @@ fn appearance(app: &mut ScApp, ui: &mut Ui) {
             let accent = app.cfg.general.accent.clone();
             widgets::theme_picker(ui, &mut app.cfg.general.theme, false, accent.as_deref());
         });
-        s.row("Accent color", Some("Laid over any theme"), |ui| {
+        s.row("Accent colour", Some("Laid over any theme"), |ui| {
             widgets::accent_picker(ui, &mut app.cfg.general.accent);
         });
     });
@@ -2434,6 +2454,12 @@ fn dupe_row(
 mod shortcut_tests {
     use super::*;
     use crate::testkit::Harness;
+
+    #[test]
+    fn a_custom_bitrate_reads_in_mbps_like_the_field() {
+        assert_eq!(mbps_label(25_000), "25 Mbps");
+        assert_eq!(mbps_label(12_500), "12.5 Mbps");
+    }
 
     fn entry(keys: &str, action: HotkeyAction, secs: u32) -> ExtraHotkey {
         ExtraHotkey {

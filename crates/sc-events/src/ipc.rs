@@ -5,7 +5,7 @@ use sc_core::ipc::{self, Envelope, Request, Response, IPC_VERSION};
 use std::io::BufReader;
 
 fn socket_name() -> String {
-    std::env::var("SC_SOCKET").unwrap_or_else(|_| ipc::DEFAULT_SOCKET_NAME.to_string())
+    ipc::socket_name()
 }
 
 fn request(req: Request) -> Result<Response> {
