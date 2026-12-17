@@ -193,7 +193,10 @@ mod tests {
         let engine = d.join("engine");
         std::fs::create_dir_all(&engine).unwrap();
         unpack(&zip, &MODEL, &engine).unwrap();
-        assert_eq!(std::fs::read(engine.join("model/am/final.mdl")).unwrap(), b"m");
+        assert_eq!(
+            std::fs::read(engine.join("model/am/final.mdl")).unwrap(),
+            b"m"
+        );
         assert!(engine.join("model/conf/model.conf").is_file());
         assert!(!engine.join("model/other").exists());
         assert!(!d.join("escape").exists());

@@ -30,6 +30,7 @@ allow = [
     "WTFPL",
     "BSL-1.0",
     "0BSD",
+    "CDLA-Permissive-2.0",  # webpki-roots (the Mozilla CA list), used by ureq
     "CC0-1.0",
     "Unlicense",
     # egui's bundled default fonts.
