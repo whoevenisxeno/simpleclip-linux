@@ -20,7 +20,7 @@ pub const AGREE: &[(&str, &str)] = &[
          specially made video could attack a bug in a video player. If a vault owner allows other \
          kinds of file, they are only saved to this PC and never opened by this add-on, but \
          opening one yourself can run code. Accept files only from people you trust, and keep \
-         Windows and SimpleClip up to date.",
+         your system and SimpleClip up to date.",
     ),
     (
         "I use this at my own risk.",
@@ -35,8 +35,8 @@ pub const OPEN_PORT: &str =
 • While it is open, anyone who can reach your address can knock. Nobody gets in until you say yes \
 (or you chose to always allow them).\n\
 • Your invite code contains your IP addresses and your public sharing key. Send it privately.\n\
-• Windows Firewall may ask whether to allow sc-share (Clip sharing). Allow it on private networks only, \
-unless you know why you need more. Allowing it can need an administrator.\n\
+• If you run a firewall (ufw, firewalld), it may turn friends away until you allow the port. Allow it \
+on your home network only, unless you know why you need more. Changing it can need an administrator.\n\
 • It stays open while you use other parts of SimpleClip. It closes when you press Close, when you \
 quit this window or SimpleClip, or after a while with nobody connected (2 hours unless you change it in Setup).";
 
@@ -76,9 +76,8 @@ pub const ON_VAULT: &str =
 which holds your network address (or tunnel address). You still approve anyone not on your Always allow list.";
 
 pub const PUBLIC_NETWORK: &str =
-    "Windows counts this network as Public. Anyone on it can try to reach you while you share. In a cafe, hotel or \
-school, use a Cloudflare tunnel. At home, set the network to Private in Windows settings and, in Windows Security \
-under Allow an app through firewall, untick Public for sc-share.";
+    "This network is marked public. Anyone on it can try to reach you while you share. In a cafe, hotel or \
+school, use a Cloudflare tunnel.";
 
 pub const SHARE_LIST: &str =
     "Every friend connected to you can see and download everything on this \
@@ -110,12 +109,12 @@ pub const UPLOAD_MINE: &str =
 It is not end-to-end encrypted.";
 
 pub const PRIVACY: &str = "What this add-on stores, only on this PC: your sharing name, your sharing key \
-and vault key (both encrypted for your Windows account), the friends you have connected with and where to find them, those you always allow or blocked, and a \
+and vault key (in files only your user account can read), the friends you have connected with and where to find them, those you always allow or blocked, and a \
 few settings. There is no account, no analytics and no server of ours. It talks only to the friends you \
 connect to, your router if you ask it to, and the vault you add. Malware or another person using your \
-Windows account could still read or use these.";
+user account, or anyone with administrator rights, could still read or use these.";
 
 pub const REMOVE: &str = "To remove it completely: go to SimpleClip > Settings > \
 Add-ons and press Remove on Clip sharing (on older versions, close the sharing window first). That deletes the add-on and its data. Clips you received stay \
-in your clips folder. SimpleClip itself is unchanged. If Windows Firewall added a rule, you can delete \
-it in Windows Security > Firewall > Allow an app.";
+in your clips folder. SimpleClip itself is unchanged. If you allowed the port in a firewall, you can \
+remove that rule there.";

@@ -198,27 +198,19 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
-/// Tags a received file as coming from the internet, like a browser does.
-pub fn mark_from_internet(path: &Path) {
-    let mut stream = path.as_os_str().to_owned();
-    stream.push(":Zone.Identifier");
-    let _ = std::fs::write(PathBuf::from(stream), "[ZoneTransfer]\r\nZoneId=3\r\n");
-}
+/// Windows tags a received file as coming from the internet. Linux has no
+/// such tag that file managers act on; a received file is never made
+/// runnable, which is what matters here.
+pub fn mark_from_internet(_path: &Path) {}
 
 pub fn free_space(dir: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut free = 0u64;
-    unsafe {
-        windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-            windows::core::PCWSTR(wide.as_ptr()),
-            Some(&mut free),
-            None,
-            None,
-        )
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
     }
-    .ok()?;
-    Some(free)
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
 }
 
 /// Creates the download folder and checks there is room, keeping 500 MB spare.

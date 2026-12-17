@@ -65,7 +65,7 @@ impl Library {
     pub fn load() -> Self {
         let path = std::env::var_os("SC_LIBRARY")
             .map(PathBuf::from)
-            .or_else(|| crate::data::app_roaming().map(|d| d.join("data").join("library.json")));
+            .or_else(crate::data::app_library);
         path.and_then(|p| std::fs::read_to_string(p).ok())
             .map(|t| Self::parse(&t))
             .unwrap_or_default()
@@ -108,10 +108,9 @@ pub fn clip_folders(saved: &[PathBuf]) -> Vec<PathBuf> {
     } else if !saved.is_empty() {
         saved.to_vec()
     } else {
-        let home = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        vec![home.join("Videos").join("SimpleClip")]
+        vec![sc_core::paths::videos()
+            .unwrap_or_default()
+            .join("SimpleClip")]
     };
     list.into_iter()
         .filter(|d| !d.as_os_str().is_empty())

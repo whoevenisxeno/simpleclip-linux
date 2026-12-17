@@ -1,25 +1,17 @@
-#[cfg(windows)]
+/// Whether the process `pid` still runs. A zombie (finished, not yet reaped)
+/// counts as gone.
 pub fn alive(pid: u32) -> bool {
-    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows::Win32::System::Threading::{
-        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
-    };
-    unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
-            return false;
-        };
-        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
-        let _ = CloseHandle(handle);
-        running
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // The state comes after the name, which is in brackets and may hold spaces.
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_some_and(|state| state != "Z" && state != "X"),
+        Err(_) => false,
     }
 }
 
-#[cfg(not(windows))]
-pub fn alive(_pid: u32) -> bool {
-    true
-}
-
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -30,12 +22,18 @@ mod tests {
 
     #[test]
     fn a_finished_process_is_not() {
-        let mut child = std::process::Command::new("cmd")
-            .args(["/C", "exit"])
-            .spawn()
-            .unwrap();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
         assert!(!alive(pid));
+    }
+
+    #[test]
+    fn a_finished_process_not_yet_reaped_is_not() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!alive(pid));
+        child.wait().unwrap();
     }
 }

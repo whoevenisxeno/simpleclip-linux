@@ -791,7 +791,7 @@ impl eframe::App for App {
                 w.pause();
             }
         }
-        self.alerts.find_windows(self.host.as_ref());
+        self.alerts.follow_window(ctx);
         self.announce();
         self.screen(ctx);
         if let Some(mut shots) = self.shots.take() {
@@ -837,7 +837,8 @@ pub fn run(parent: Option<isize>) -> Result<(), String> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1080.0, 760.0])
         .with_min_inner_size([820.0, 560.0])
-        .with_title(hosted::TITLE);
+        .with_title(hosted::TITLE)
+        .with_app_id("simpleclip-share");
     if parent.is_some() {
         // Starts off screen and without a frame, until SimpleClip places it.
         viewport = viewport

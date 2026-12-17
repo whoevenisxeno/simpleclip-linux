@@ -53,7 +53,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(14.0);
         start_card(
             ui,
-            "\u{E8AB}",
+            icon::JOIN,
             "Join a friend too",
             "Paste the invite code they sent you.",
             |ui| join(app, ui),
@@ -62,7 +62,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.columns(2, |columns| {
             start_card(
                 &mut columns[0],
-                "\u{E8FA}",
+                icon::INVITE,
                 "Invite a friend",
                 "Get a code to send them. You choose how they reach you, and you approve them.",
                 |ui| {
@@ -73,7 +73,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             );
             start_card(
                 &mut columns[1],
-                "\u{E8AB}",
+                icon::JOIN,
                 "Join a friend",
                 "Paste the invite code they sent you.",
                 |ui| join(app, ui),

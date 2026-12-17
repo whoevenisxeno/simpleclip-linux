@@ -1,21 +1,15 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
 mod hear;
 mod ipc;
 mod parent;
-#[cfg(windows)]
-mod sapi;
-#[cfg(not(windows))]
-#[path = "nosapi.rs"]
-mod sapi;
+mod vosk;
 
 use hear::{Cooldown, Ear, Heard, Last, Phrase, Settings, Strictness, COOLDOWN};
-use sapi::{Got, Listener, Problem, Source};
 use sc_core::store;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+use vosk::{Got, Listener, Problem, Source};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -51,7 +45,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--version") {
-        attach_console();
         println!("{VERSION}");
         return;
     }
@@ -60,7 +53,6 @@ fn main() {
     }
     let options = parse_args(&args);
     if let Some(wav) = options.listen.clone() {
-        attach_console();
         std::process::exit(listen_file(&wav, &options.phrase));
     }
     let Some(dir) = options
@@ -77,17 +69,6 @@ fn main() {
     tracing::info!("sc-voice stopping");
 }
 
-#[cfg(windows)]
-fn attach_console() {
-    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-    unsafe {
-        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
-    }
-}
-
-#[cfg(not(windows))]
-fn attach_console() {}
-
 fn init_logging(dir: &Path) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     let logs = dir.parent()?.parent()?.join("logs");
     let appender = tracing_appender::rolling::daily(logs, "sc-voice.log");
@@ -101,7 +82,7 @@ fn init_logging(dir: &Path) -> Option<tracing_appender::non_blocking::WorkerGuar
 }
 
 fn listen_file(wav: &Path, phrase: &Phrase) -> i32 {
-    sapi::init();
+    vosk::init();
     let l = match Listener::open(Source::File(wav), phrase) {
         Ok(l) => l,
         Err(p) => {
@@ -143,7 +124,7 @@ fn listen_file(wav: &Path, phrase: &Phrase) -> i32 {
 
 fn describe(p: Problem) -> &'static str {
     match p {
-        Problem::NoSpeech => "Windows speech recognition is not available",
+        Problem::NoSpeech => "the speech model is missing, reinstall the add-on",
         Problem::NoMic => "No microphone found",
         Problem::BadFile => "the sound file could not be read",
     }
@@ -162,7 +143,7 @@ fn spawn_listener(
     tx: mpsc::Sender<Note>,
 ) {
     std::thread::spawn(move || {
-        sapi::init();
+        vosk::init();
         listen(file.as_deref(), &wanted, &phrase, &tx);
         let _ = tx.send(Note::Done);
     });
@@ -198,7 +179,7 @@ fn listen(file: Option<&Path>, wanted: &AtomicBool, phrase: &Shared, tx: &mpsc::
             }
             if mic && checked.elapsed() > Duration::from_secs(3) {
                 checked = Instant::now();
-                if !sapi::has_mic() {
+                if !vosk::has_mic() {
                     break;
                 }
             }
@@ -220,13 +201,59 @@ fn listen(file: Option<&Path>, wanted: &AtomicBool, phrase: &Shared, tx: &mpsc::
     }
 }
 
+/// Two short rising tones.
 fn beep() {
-    #[cfg(windows)]
-    std::thread::spawn(|| unsafe {
-        use windows::Win32::System::Diagnostics::Debug::Beep;
-        let _ = Beep(1320, 70);
-        let _ = Beep(1760, 90);
+    std::thread::spawn(|| {
+        let Some(path) = beep_file() else { return };
+        for player in ["pw-play", "paplay"] {
+            if std::process::Command::new(player)
+                .arg(&path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return;
+            }
+        }
     });
+}
+
+fn beep_file() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("sc-voice-beep.wav");
+    if !path.is_file() {
+        std::fs::write(&path, beep_wav()).ok()?;
+    }
+    Some(path)
+}
+
+fn beep_wav() -> Vec<u8> {
+    const RATE: u32 = 48_000;
+    let mut samples: Vec<i16> = Vec::new();
+    for (hz, ms) in [(1320.0f32, 70u32), (1760.0, 90)] {
+        let n = RATE * ms / 1000;
+        for i in 0..n {
+            let t = i as f32 / RATE as f32;
+            // A few milliseconds of fade at each end, so it does not click.
+            let edge = (i.min(n - i) as f32 / (RATE as f32 * 0.004)).min(1.0);
+            let v = (t * hz * std::f32::consts::TAU).sin() * 0.3 * edge;
+            samples.push((v * 32767.0) as i16);
+        }
+    }
+    let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut v = b"RIFF".to_vec();
+    v.extend((36 + data.len() as u32).to_le_bytes());
+    v.extend(b"WAVEfmt ");
+    for x in [16u32, 1 | (1 << 16), RATE, RATE * 2, 2 | (16 << 16)] {
+        v.extend(x.to_le_bytes());
+    }
+    v.extend(b"data");
+    v.extend((data.len() as u32).to_le_bytes());
+    v.extend(data);
+    v
 }
 
 fn tag_saved(dir: &Path, clip: Option<&Path>) {
@@ -340,6 +367,15 @@ fn run(dir: &Path, options: &Options) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_beep_is_a_short_wav() {
+        let w = beep_wav();
+        let samples = vosk::parse_wav(&w).unwrap();
+        // 160 ms, at the 16 kHz the reader turns everything into.
+        assert_eq!(samples.len(), 16_000 * 160 / 1000);
+        assert!(samples.iter().any(|&s| s.abs() > 5_000));
+    }
 
     #[test]
     fn the_arguments_are_understood() {

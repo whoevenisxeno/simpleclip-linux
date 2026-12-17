@@ -1162,33 +1162,6 @@ pub fn dota_text(status: Option<&EventsStatus>, wanted: bool) -> String {
     }
 }
 
-pub fn r6_text(status: Option<&EventsStatus>, wanted: bool) -> String {
-    if !wanted {
-        return "Off".to_string();
-    }
-    match status.map(|s| s.r6.as_str()) {
-        None => "Starting…".to_string(),
-        Some("watching") => "Watching the kill feed".to_string(),
-        Some("waiting") => "Waiting for the game. Reads the kill feed on screen".to_string(),
-        Some("ocr-missing") => {
-            "Windows text recognition is not installed. Add an English language pack".to_string()
-        }
-        Some(_) => "Off".to_string(),
-    }
-}
-
-pub fn league_text(status: Option<&EventsStatus>, wanted: bool) -> String {
-    if !wanted {
-        return "Off".to_string();
-    }
-    match status.map(|s| s.league.as_str()) {
-        None => "Starting…".to_string(),
-        Some("in-game") => "In a match".to_string(),
-        Some("waiting") => "Waiting for a match".to_string(),
-        Some(_) => "Off".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1625,11 +1598,9 @@ mod tests {
     fn the_status_lines_read_plainly() {
         let mut s = EventsStatus {
             cs2: "connected".into(),
-            league: "in-game".into(),
             ..Default::default()
         };
         assert_eq!(cs2_text(Some(&s), true), "Connected to the game");
-        assert_eq!(league_text(Some(&s), true), "In a match");
         assert_eq!(cs2_text(Some(&s), false), "Off");
         assert_eq!(cs2_text(None, true), "Starting…");
         s.cs2 = "not-found".into();
@@ -1638,25 +1609,17 @@ mod tests {
         assert!(cs2_text(Some(&s), true).contains("restart it once"));
         s.cs2 = "port-busy".into();
         assert!(cs2_text(Some(&s), true).contains("port"));
-        s.league = "waiting".into();
-        assert_eq!(league_text(Some(&s), true), "Waiting for a match");
     }
 
     #[test]
     fn the_newer_games_read_plainly_too() {
         let mut s = EventsStatus {
-            r6: "watching".into(),
             dota2: "connected".into(),
             ..Default::default()
         };
-        assert_eq!(r6_text(Some(&s), true), "Watching the kill feed");
         assert_eq!(dota_text(Some(&s), true), "Connected to the game");
-        assert_eq!(r6_text(Some(&s), false), "Off");
+        assert_eq!(dota_text(Some(&s), false), "Off");
         assert_eq!(dota_text(None, true), "Starting…");
-        s.r6 = "ocr-missing".into();
-        assert!(r6_text(Some(&s), true).contains("language pack"));
-        s.r6 = "waiting".into();
-        assert!(r6_text(Some(&s), true).contains("Waiting for the game"));
         s.dota2 = "not-found".into();
         assert!(dota_text(Some(&s), true).contains("Not found"));
     }

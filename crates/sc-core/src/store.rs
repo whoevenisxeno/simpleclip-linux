@@ -598,7 +598,8 @@ mod tests {
             .unix_permissions(0o644);
         for name in names {
             w.start_file(*name, opts).unwrap();
-            w.write_all(&std::fs::read(src.join(name)).unwrap()).unwrap();
+            w.write_all(&std::fs::read(src.join(name)).unwrap())
+                .unwrap();
         }
         w.finish().unwrap();
     }
@@ -626,7 +627,10 @@ mod tests {
         make_zip(&zip, &src, &[MANIFEST, "sc-voice"]);
         let stage = dir.join("stage");
         unpack(&zip, &stage, &entry("voice", "1.0.0")).unwrap();
-        let mode = std::fs::metadata(stage.join("sc-voice")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(stage.join("sc-voice"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o111, 0o111);
         let _ = std::fs::remove_dir_all(&dir);
     }

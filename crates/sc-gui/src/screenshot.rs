@@ -35,7 +35,13 @@ pub fn capture_region(x: i32, y: i32, w: i32, h: i32, out_w: i32) -> Option<egui
     if data.len() < (w * h * 4) as usize {
         return None;
     }
-    Some(scale_bgrx(&data, w as usize, h as usize, out_w as usize, out_h as usize))
+    Some(scale_bgrx(
+        &data,
+        w as usize,
+        h as usize,
+        out_w as usize,
+        out_h as usize,
+    ))
 }
 
 /// Box-filter a BGRX picture down to `ow` x `oh`, as RGBA.

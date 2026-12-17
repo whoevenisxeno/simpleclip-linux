@@ -36,17 +36,7 @@ impl Phrase {
         self.words.last().map(String::as_str).unwrap_or_default()
     }
 
-    pub fn heads(&self) -> Vec<String> {
-        let head = self.head();
-        let joined = head.replace("simple clip", "simpleclip");
-        if joined == head {
-            vec![head]
-        } else {
-            vec![head, joined]
-        }
-    }
-
-    fn key_word(&self) -> &str {
+    pub fn key_word(&self) -> &str {
         if let Some(w) = self.words.iter().find(|w| w.as_str() == "clip") {
             return w;
         }
@@ -253,7 +243,7 @@ pub fn status_line(
         return "Off".into();
     }
     match mic {
-        Ear::NoSpeech => return "Windows speech recognition is not available".into(),
+        Ear::NoSpeech => return "The speech model is missing. Reinstall the add-on".into(),
         Ear::NoMic => return "No microphone found".into(),
         Ear::Starting => return "Starting the microphone".into(),
         Ear::Listening => {}
@@ -353,13 +343,10 @@ mod tests {
         let p = Phrase::new("  Save, THAT  Play! ");
         assert_eq!(p.text(), "save that play");
         assert_eq!((p.head(), p.tail()), ("save that".to_string(), "play"));
-        assert_eq!(p.heads(), ["save that"]);
         assert_ne!(p, Phrase::default());
         assert_eq!(Phrase::new("clip"), Phrase::default());
         assert_eq!(Phrase::new("  "), Phrase::default());
         assert_eq!(Phrase::new("SimpleClip that"), Phrase::default());
-        assert_eq!(Phrase::default().heads(), ["simple clip", "simpleclip"]);
-        assert_eq!(Phrase::new("let's go simple clip it").heads().len(), 2);
     }
 
     #[test]
@@ -513,7 +500,7 @@ mod tests {
         );
         assert_eq!(
             status_line(true, &Phrase::default(), Ear::NoSpeech, None, now),
-            "Windows speech recognition is not available"
+            "The speech model is missing. Reinstall the add-on"
         );
         assert_eq!(
             status_line(true, &Phrase::default(), Ear::Listening, None, now),

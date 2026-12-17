@@ -173,6 +173,8 @@ pub fn steam_libraries(steam_root: &Path) -> Vec<PathBuf> {
     let vdf = steam_root.join("steamapps").join("libraryfolders.vdf");
     if let Ok(text) = std::fs::read_to_string(vdf) {
         for path in parse_library_paths(&text) {
+            // ~/.steam/steam is a link to the real folder, which the file names.
+            let path = path.canonicalize().unwrap_or(path);
             if !libraries.contains(&path) {
                 libraries.push(path);
             }
@@ -196,20 +198,26 @@ pub fn cfg_dirs(libraries: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(windows)]
+/// Where Steam keeps its files: the native package, then the Flatpak one.
 pub fn steam_root() -> Option<PathBuf> {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-    let key = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey("Software\\Valve\\Steam")
-        .ok()?;
-    let path: String = key.get_value("SteamPath").ok()?;
-    Some(PathBuf::from(path.replace('/', "\\")))
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"));
+    steam_root_in(&[
+        home.join(".steam/steam"),
+        data.join("Steam"),
+        home.join(".steam/root"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ])
 }
 
-#[cfg(not(windows))]
-pub fn steam_root() -> Option<PathBuf> {
-    None
+fn steam_root_in(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|p| p.join("steamapps").is_dir())
+        .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
 }
 
 pub fn locate() -> Vec<PathBuf> {
@@ -391,14 +399,36 @@ mod tests {
 
     #[test]
     fn steam_library_folders_are_read_from_the_vdf() {
-        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\SteamLibrary\"\n\t}\n}\n";
+        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"/home/me/.local/share/Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"/mnt/games/SteamLibrary\"\n\t}\n}\n";
         assert_eq!(
             parse_library_paths(vdf),
             vec![
-                PathBuf::from("C:\\Program Files (x86)\\Steam"),
-                PathBuf::from("D:\\SteamLibrary")
+                PathBuf::from("/home/me/.local/share/Steam"),
+                PathBuf::from("/mnt/games/SteamLibrary")
             ]
         );
+    }
+
+    #[test]
+    fn steam_is_found_through_its_link_and_listed_once() {
+        let real = fake_steam("linked");
+        let link = real.with_file_name(format!("sc-steam-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let missing = real.with_file_name("sc-steam-not-here");
+        let root = steam_root_in(&[missing, link.clone()]).unwrap();
+        assert_eq!(root, real.canonicalize().unwrap());
+        std::fs::write(
+            real.join("steamapps").join("libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+                link.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(steam_libraries(&root), vec![root.clone()]);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&real);
     }
 
     fn fake_steam(name: &str) -> PathBuf {

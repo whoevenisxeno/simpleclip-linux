@@ -13,7 +13,6 @@ use crate::safe;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,8 +24,10 @@ use tungstenite::{Message, WebSocket};
 const SUFFIX: &str = ".trycloudflare.com";
 const RELEASES: &str = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest";
 const DOWNLOADS: &str = "https://github.com/cloudflare/cloudflared/releases/download/";
-const ASSET: &str = "cloudflared-windows-amd64.exe";
-const NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_arch = "aarch64")]
+const ASSET: &str = "cloudflared-linux-arm64";
+#[cfg(not(target_arch = "aarch64"))]
+const ASSET: &str = "cloudflared-linux-amd64";
 const START_WITHIN: Duration = Duration::from_secs(45);
 const OPEN_WITHIN: Duration = Duration::from_secs(15);
 const ATTEMPTS: u32 = 8;
@@ -59,7 +60,7 @@ pub fn host_in(line: &str) -> Option<String> {
 // -- the program --------------------------------------------------------------
 
 fn own_copy() -> PathBuf {
-    crate::data::dir().join("bin").join("cloudflared.exe")
+    crate::data::dir().join("bin").join("cloudflared")
 }
 
 /// Our downloaded copy, or one already installed on this PC.
@@ -69,7 +70,7 @@ pub fn find() -> Option<PathBuf> {
         return Some(mine);
     }
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|d| d.join("cloudflared.exe"))
+        .map(|d| d.join("cloudflared"))
         .find(|p| p.is_file())
 }
 
@@ -90,7 +91,7 @@ pub fn download(step: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
     let asset = release["assets"]
         .as_array()
         .and_then(|list| list.iter().find(|a| a["name"] == ASSET))
-        .ok_or("the latest cloudflared release has no Windows program")?;
+        .ok_or("the latest cloudflared release has no Linux program")?;
     let url = asset["browser_download_url"]
         .as_str()
         .filter(|u| u.starts_with(DOWNLOADS))
@@ -130,6 +131,9 @@ pub fn download(step: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
         if safe::hex(&hash.finalize()) != want {
             return Err("the download did not match its checksum, so it was deleted".into());
         }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
         std::fs::rename(&part, &target).map_err(|e| e.to_string())
     };
     let result = get();
@@ -139,44 +143,43 @@ pub fn download(step: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
     result.map(|()| target)
 }
 
-/// Makes Windows end the program when we end, even if we crash, so a tunnel
-/// can never outlive the app.
-struct Job(windows::Win32::Foundation::HANDLE);
-
-// The handle is only ever closed, once, by whoever drops this.
-unsafe impl Send for Job {}
+/// Remembers the running cloudflared in a file, so that if we crash, the
+/// next start ends the one we left behind and a tunnel never lingers. (A
+/// normal close ends it in `Tunnel`'s drop.)
+struct Job(PathBuf);
 
 impl Job {
+    fn file() -> PathBuf {
+        crate::data::dir().join("bin").join("cloudflared.pid")
+    }
+
     fn holding(child: &Child) -> Option<Self> {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        let file = Self::file();
+        std::fs::write(&file, child.id().to_string()).ok()?;
+        Some(Self(file))
+    }
+
+    /// Ends a cloudflared of ours that outlived the app that started it.
+    fn end_leftover(program: &Path) {
+        let file = Self::file();
+        let Some(pid) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.trim().parse::<i32>().ok())
+        else {
+            return;
         };
-        unsafe {
-            let job = Self(CreateJobObjectW(None, None).ok()?);
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                &limits as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&limits) as u32,
-            )
-            .ok()?;
-            AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())).ok()?;
-            Some(job)
+        let ours = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .is_ok_and(|exe| exe == program || program.canonicalize().is_ok_and(|p| p == exe));
+        if ours {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
         }
+        let _ = std::fs::remove_file(file);
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(self.0);
-        }
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -404,6 +407,7 @@ pub fn start(program: &Path, sharing_port: u16, cancel: &AtomicBool) -> Result<T
     // is left alone and not picked up.
     let folder = crate::data::dir().join("bin");
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    Job::end_leftover(program);
     let empty = folder.join("quick-tunnel.yml");
     std::fs::write(&empty, "{}\n").map_err(|e| e.to_string())?;
     let mut child = Command::new(program)
@@ -415,7 +419,6 @@ pub fn start(program: &Path, sharing_port: u16, cancel: &AtomicBool) -> Result<T
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .creation_flags(NO_WINDOW)
         .spawn()
         .map_err(|e| format!("couldn't start cloudflared: {e}"))?;
     let job = Job::holding(&child);

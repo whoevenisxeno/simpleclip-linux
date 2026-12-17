@@ -229,7 +229,11 @@ impl Grabber {
                 prev.clear();
                 prev.extend_from_slice(pixels);
             }
-            let cursor = if self.cursor { self.cursor_image() } else { None };
+            let cursor = if self.cursor {
+                self.cursor_image()
+            } else {
+                None
+            };
             let at = cursor.as_ref().map(|c| (c.x, c.y, c.cursor_serial));
             if at != cursor_at {
                 cursor_at = at;

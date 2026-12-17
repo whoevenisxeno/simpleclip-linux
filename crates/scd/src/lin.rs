@@ -341,7 +341,10 @@ pub fn is_running(pid: u32) -> bool {
             // The state follows the command name, which is in parentheses and
             // may itself contain spaces or parentheses.
             let after = &s[s.rfind(')')? + 1..];
-            after.split_whitespace().next().map(|st| st != "Z" && st != "X")
+            after
+                .split_whitespace()
+                .next()
+                .map(|st| st != "Z" && st != "X")
         })
         .unwrap_or(false)
 }

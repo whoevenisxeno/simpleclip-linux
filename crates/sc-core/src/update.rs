@@ -138,7 +138,15 @@ mod tests {
     fn only_real_version_numbers_are_taken() {
         assert_eq!(version_of("v7.8.0").unwrap(), "7.8.0");
         assert_eq!(version_of("10").unwrap(), "10");
-        for bad in ["99.0.0 & calc", "v99.0.0\r\ncalc", "9..0", "../../x", "9.0.0-beta", "", "v"] {
+        for bad in [
+            "99.0.0 & calc",
+            "v99.0.0\r\ncalc",
+            "9..0",
+            "../../x",
+            "9.0.0-beta",
+            "",
+            "v",
+        ] {
             assert!(version_of(bad).is_err(), "{bad:?}");
         }
     }

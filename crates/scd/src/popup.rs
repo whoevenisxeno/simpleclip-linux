@@ -612,7 +612,11 @@ fn fallback(p: &Popup) {
 /// connection broke.
 fn run_one(wl: &mut Wl, popup: &Popup, rx: &Receiver<Popup>) -> bool {
     let place = PLACEMENT.lock().unwrap().clone();
-    let look = look(&place.theme, place.accent.as_deref(), crate::lin::system_dark());
+    let look = look(
+        &place.theme,
+        place.accent.as_deref(),
+        crate::lin::system_dark(),
+    );
     let scale = wl.scale();
     let (cw, chh) = size_of(popup);
     // The surface carries the shadow around the card, so it is bigger than the

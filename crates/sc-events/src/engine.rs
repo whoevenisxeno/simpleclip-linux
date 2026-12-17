@@ -7,8 +7,6 @@ pub const MAX_HOLD: Duration = Duration::from_secs(14);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Game {
     Cs2,
-    League,
-    R6,
     Dota2,
 }
 
@@ -16,8 +14,6 @@ impl Game {
     pub fn name(self) -> &'static str {
         match self {
             Game::Cs2 => "CS2",
-            Game::League => "League of Legends",
-            Game::R6 => "Rainbow Six Siege",
             Game::Dota2 => "Dota 2",
         }
     }
@@ -26,7 +22,6 @@ impl Game {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Kill(Game, u32),
-    TeamKill(Game),
 }
 
 pub trait Saver {
@@ -40,7 +35,6 @@ pub struct Outcome {
     pub kills: u32,
     pub result: Result<(), String>,
     pub test: bool,
-    pub team_kill: bool,
 }
 
 struct Pending {
@@ -82,28 +76,8 @@ impl<S: Saver> Engine<S> {
         s.enabled
             && match game {
                 Game::Cs2 => s.cs2,
-                Game::League => s.league,
-                Game::R6 => s.r6,
                 Game::Dota2 => s.dota2,
             }
-    }
-
-    pub fn team_kill(&mut self, game: Game) -> Option<Outcome> {
-        if !self.wants(game) || !self.settings.test_mode {
-            return None;
-        }
-        let line = format!(
-            "Team kill in {}. Not counted as a kill, so no clip would be saved.",
-            game.name()
-        );
-        let result = self.saver.announce("Game events test", &line);
-        Some(Outcome {
-            game,
-            kills: 0,
-            result,
-            test: true,
-            team_kill: true,
-        })
     }
 
     pub fn kill(&mut self, game: Game, kills: u32, now: Instant) {
@@ -141,7 +115,6 @@ impl<S: Saver> Engine<S> {
             kills: p.kills,
             result,
             test,
-            team_kill: false,
         })
     }
 }
@@ -232,7 +205,7 @@ mod tests {
         let t0 = Instant::now();
         let mut e = Engine::new(on(), &mut rec);
         for i in 0..10 {
-            e.kill(Game::League, 2 + i, t0 + secs(i as u64 * 3));
+            e.kill(Game::Dota2, 2 + i, t0 + secs(i as u64 * 3));
         }
         let out = e.tick(t0 + MAX_HOLD).unwrap();
         assert_eq!(out.kills, 11);
@@ -261,9 +234,9 @@ mod tests {
         e.kill(Game::Cs2, 5, t0);
         assert!(!e.has_pending());
         let mut s = on();
-        s.league = false;
+        s.dota2 = false;
         e.set_settings(s);
-        e.kill(Game::League, 5, t0);
+        e.kill(Game::Dota2, 5, t0);
         assert!(!e.has_pending());
         e.kill(Game::Cs2, 5, t0);
         assert!(e.has_pending());
@@ -271,13 +244,11 @@ mod tests {
 
     #[test]
     fn every_game_has_its_own_switch() {
-        let games = [Game::Cs2, Game::League, Game::R6, Game::Dota2];
+        let games = [Game::Cs2, Game::Dota2];
         for off in games {
             let mut s = on();
             match off {
                 Game::Cs2 => s.cs2 = false,
-                Game::League => s.league = false,
-                Game::R6 => s.r6 = false,
                 Game::Dota2 => s.dota2 = false,
             }
             for game in games {
@@ -333,16 +304,16 @@ mod tests {
         let mut s = on();
         s.test_mode = true;
         let mut e = Engine::new(s, &mut rec);
-        e.kill(Game::R6, 2, t0);
+        e.kill(Game::Dota2, 2, t0);
         assert!(e.tick(t0 + secs(3)).is_none());
         let out = e.tick(t0 + secs(4)).unwrap();
         assert!(out.test);
-        assert_eq!((out.game, out.kills, out.result), (Game::R6, 2, Ok(())));
+        assert_eq!((out.game, out.kills, out.result), (Game::Dota2, 2, Ok(())));
         assert!(e.tick(t0 + secs(60)).is_none());
         assert!(rec.saves.is_empty());
         assert_eq!(rec.popups.len(), 1);
         assert_eq!(rec.popups[0].0, "Game events test");
-        assert!(rec.popups[0].1.contains("Double kill in Rainbow Six Siege"));
+        assert!(rec.popups[0].1.contains("Double kill in Dota 2"));
         assert!(rec.popups[0].1.contains("would have been saved"));
     }
 
@@ -378,46 +349,6 @@ mod tests {
         e.kill(Game::Cs2, 2, t0);
         let out = e.tick(t0 + secs(5)).unwrap();
         assert!(out.result.is_err());
-    }
-
-    #[test]
-    fn a_team_kill_is_shown_in_test_mode_but_never_counted_or_saved() {
-        let mut rec = Recorder::default();
-        let t0 = Instant::now();
-        let mut s = on();
-        s.test_mode = true;
-        let mut e = Engine::new(s, &mut rec);
-        let out = e.team_kill(Game::R6).unwrap();
-        assert!(out.team_kill && out.test);
-        assert_eq!((out.game, out.kills, out.result), (Game::R6, 0, Ok(())));
-        assert!(!e.has_pending());
-        e.kill(Game::R6, 2, t0);
-        let counted = e.tick(t0 + secs(5)).unwrap();
-        assert!(!counted.team_kill);
-        assert_eq!(counted.kills, 2);
-        assert!(rec.saves.is_empty());
-        assert_eq!(rec.popups.len(), 2);
-        assert!(rec.popups[0].1.contains("Team kill in Rainbow Six Siege"));
-        assert!(rec.popups[0].1.contains("Not counted"));
-    }
-
-    #[test]
-    fn a_team_kill_does_nothing_outside_test_mode_or_for_a_switched_off_game() {
-        let mut rec = Recorder::default();
-        let mut e = Engine::new(on(), &mut rec);
-        assert!(e.team_kill(Game::R6).is_none());
-        let mut s = on();
-        s.test_mode = true;
-        s.r6 = false;
-        e.set_settings(s);
-        assert!(e.team_kill(Game::R6).is_none());
-        assert!(e.team_kill(Game::Cs2).is_some());
-        e.set_settings(EventsSettings {
-            test_mode: true,
-            ..Default::default()
-        });
-        assert!(e.team_kill(Game::Cs2).is_none());
-        assert!(rec.saves.is_empty());
     }
 
     #[test]

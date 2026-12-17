@@ -9,8 +9,8 @@ pub fn app_choice() -> (String, Option<String>) {
     if let Ok(theme) = std::env::var("SC_SHARE_THEME") {
         return (theme, None);
     }
-    let text = crate::data::app_roaming()
-        .and_then(|d| std::fs::read_to_string(d.join("config").join("config.toml")).ok())
+    let text = crate::data::app_config()
+        .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
     parse(&text)
 }

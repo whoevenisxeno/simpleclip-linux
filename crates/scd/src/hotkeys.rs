@@ -265,6 +265,10 @@ mod tests {
         let b = bindings(&settings());
         assert_eq!(b[2].command, "shortcut 0");
         assert_eq!(b[3].command, "shortcut 2");
-        assert!(b[2].label.contains("2 min") || b[2].label.contains("120"), "{}", b[2].label);
+        assert!(
+            b[2].label.contains("2 min") || b[2].label.contains("120"),
+            "{}",
+            b[2].label
+        );
     }
 }

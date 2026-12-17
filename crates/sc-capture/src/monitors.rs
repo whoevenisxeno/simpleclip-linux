@@ -56,7 +56,8 @@ mod wl {
             } = event
             {
                 if interface == "wl_output" {
-                    let o = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
+                    let o =
+                        registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
                     let n = state.outputs.len();
                     state.outputs.push((
                         o,

@@ -2,26 +2,19 @@
 //! at Sharing: SimpleClip's own popup card (it shows over a game), a sound and
 //! a flashing taskbar button.
 //!
-//! This runs where events arrive, not where the window is drawn. Windows stops
-//! drawing a window that is hidden or minimised, and that is exactly when a
-//! notification matters.
+//! This runs where events arrive, not where the window is drawn. A desktop
+//! stops drawing a window that is hidden or minimised, and that is exactly
+//! when a notification matters.
 
-use super::hosted::{self, Host};
 use crate::data::Prefs;
 use crate::media;
 use crate::p2p::Event;
 use crate::safe;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::w;
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
-use windows::Win32::UI::WindowsAndMessaging::{
-    FlashWindowEx, GetForegroundWindow, GetWindowRect, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY,
-};
 
 impl Switches {
     pub fn set(&self, prefs: &Prefs) {
@@ -29,20 +22,15 @@ impl Switches {
         self.sound.store(prefs.notify_sound, Ordering::Relaxed);
     }
 
-    /// Which windows to look at and flash. Called while drawing, until known.
-    pub fn find_windows(&self, host: Option<&Host>) {
-        match host {
-            Some(host) => {
-                let (window, page) = host.windows();
-                self.window.store(window, Ordering::Relaxed);
-                self.page.store(page, Ordering::Relaxed);
-            }
-            None => {
-                if self.window.load(Ordering::Relaxed) == 0 {
-                    self.window
-                        .store(hosted::standalone_window(), Ordering::Relaxed);
-                }
-            }
+    /// Called while drawing: whether the window has the person's attention,
+    /// and asks the desktop to point at it when a notice wanted that.
+    pub fn follow_window(&self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
+        self.focused.store(focused, Ordering::Relaxed);
+        if self.attention.swap(false, Ordering::Relaxed) && !focused {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
         }
     }
 }
@@ -57,10 +45,10 @@ const PER_MINUTE: usize = 6;
 pub struct Switches {
     pub popup: AtomicBool,
     pub sound: AtomicBool,
-    /// SimpleClip's window when we are a page in it, otherwise ours.
-    pub window: AtomicIsize,
-    /// Our page, when we are one.
-    pub page: AtomicIsize,
+    /// Whether the Sharing window is the one in front.
+    pub focused: AtomicBool,
+    /// A notice wants the window pointed at (the taskbar entry lights up).
+    pub attention: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -143,61 +131,38 @@ impl Filter {
     }
 }
 
-fn handle(raw: isize) -> HWND {
-    HWND(raw as *mut core::ffi::c_void)
-}
-
 /// Is the person already looking at Sharing?
 pub fn watching(switches: &Switches) -> bool {
-    let window = switches.window.load(Ordering::Relaxed);
-    if window == 0 || unsafe { GetForegroundWindow() } != handle(window) {
-        return false;
-    }
-    let page = switches.page.load(Ordering::Relaxed);
-    if page == 0 {
-        return true;
-    }
-    // A page that is out of sight waits far off the window.
-    let (mut mine, mut theirs) = (RECT::default(), RECT::default());
-    unsafe {
-        GetWindowRect(handle(page), &mut mine).is_ok()
-            && GetWindowRect(handle(window), &mut theirs).is_ok()
-            && mine.right > theirs.left
-            && mine.bottom > theirs.top
-    }
+    switches.focused.load(Ordering::Relaxed)
 }
 
-fn flash(window: isize) {
-    if window == 0 {
+/// The desktop's own "message" sound, through whichever player is there.
+fn chime() {
+    const SOUND: &str = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga";
+    let quiet = |c: &mut std::process::Command| {
+        c.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    };
+    let mut c = std::process::Command::new("canberra-gtk-play");
+    c.args(["-i", "message-new-instant"]);
+    quiet(&mut c);
+    if c.status().is_ok_and(|s| s.success()) {
         return;
     }
-    let info = FLASHWINFO {
-        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-        hwnd: handle(window),
-        // Until the window is brought to the front.
-        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
-        uCount: 0,
-        dwTimeout: 0,
-    };
-    unsafe {
-        let _ = FlashWindowEx(&info);
-    }
-}
-
-fn chime() {
-    unsafe {
-        let _ = PlaySoundW(
-            w!("SystemNotification"),
-            None,
-            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
-        );
+    for player in ["pw-play", "paplay"] {
+        let mut c = std::process::Command::new(player);
+        c.arg(SOUND);
+        quiet(&mut c);
+        if c.status().is_ok_and(|s| s.success()) {
+            return;
+        }
     }
 }
 
 /// Shows it by every way that is switched on. The popup is drawn by
 /// SimpleClip's recorder; without it there is still the sound and the flash.
 pub fn show(switches: &Switches, title: &str, line: &str) -> bool {
-    flash(switches.window.load(Ordering::Relaxed));
+    switches.attention.store(true, Ordering::Relaxed);
     if switches.sound.load(Ordering::Relaxed) {
         chime();
     }

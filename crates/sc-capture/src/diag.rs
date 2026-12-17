@@ -4,7 +4,9 @@
 use std::path::Path;
 
 fn read(p: &Path) -> Option<String> {
-    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 fn hex(p: &Path) -> u32 {
@@ -79,10 +81,7 @@ pub fn graphics() -> Vec<String> {
         lines.push(format!(
             "{card}: {name} vendor={vendor:#06x} device={device:#06x} driver={driver} {version}"
         ));
-        for out in names
-            .iter()
-            .filter(|n| n.starts_with(&format!("{card}-")))
-        {
+        for out in names.iter().filter(|n| n.starts_with(&format!("{card}-"))) {
             let base = Path::new("/sys/class/drm").join(out);
             if read(&base.join("status")).as_deref() != Some("connected") {
                 continue;

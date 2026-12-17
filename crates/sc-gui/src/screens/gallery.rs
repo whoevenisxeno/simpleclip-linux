@@ -1522,8 +1522,7 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
                 {
                     app.sheet.open_clip(clip.path.clone());
                 }
-                if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true)
-                    .clicked()
+                if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true).clicked()
                 {
                     if delete(&clip.path) {
                         app.library.forget(&clip.path);

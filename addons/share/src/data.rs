@@ -134,10 +134,9 @@ impl Settings {
             return d.clone();
         }
         let clips = self.clips_dirs.first().cloned().unwrap_or_else(|| {
-            let home = std::env::var_os("USERPROFILE")
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            home.join("Videos").join("SimpleClip")
+            sc_core::paths::videos()
+                .unwrap_or_default()
+                .join("SimpleClip")
         });
         clips.join("Shared with me")
     }
@@ -154,24 +153,47 @@ impl Settings {
     }
 }
 
-/// SimpleClip's own roaming folder, which a test copy moves with `SC_HOME`.
-pub fn app_roaming() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("SC_HOME") {
-        return Some(PathBuf::from(home).join("roaming").join("SimpleClip"));
-    }
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("SimpleClip"))
+/// SimpleClip's settings file, which a test copy moves with `SC_HOME`.
+pub fn app_config() -> Option<PathBuf> {
+    sc_core::paths::dirs().map(|d| d.config_dir().join("config.toml"))
+}
+
+/// SimpleClip's clip library (bookmarks, notes).
+pub fn app_library() -> Option<PathBuf> {
+    sc_core::paths::dirs().map(|d| d.data_dir().join("library.json"))
 }
 
 pub fn dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SC_SHARE_DATA") {
         return PathBuf::from(p);
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("SimpleClip")
-        .join("data")
-        .join("share-data")
+    sc_core::paths::dirs()
+        .map(|d| d.data_local_dir().join("share-data"))
+        .unwrap_or_else(|| std::env::temp_dir().join("simpleclip-share-data"))
+}
+
+/// Makes the add-on's own folder, readable by this user only: it holds the
+/// sharing key and the vault key.
+pub fn make_dir() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir();
+    std::fs::create_dir_all(&d)?;
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Writes a file only this user can read.
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    // A file made before keeps its old mode unless told.
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    f.write_all(bytes)
 }
 
 fn file() -> PathBuf {
@@ -191,9 +213,14 @@ pub fn load() -> Settings {
 
 pub fn save(s: &Settings) -> Result<(), String> {
     let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(dir())?;
+        make_dir()?;
         let tmp = dir().join("settings.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(s).unwrap_or_default())?;
+        write_private(
+            &tmp,
+            serde_json::to_string_pretty(s)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
         std::fs::rename(tmp, file())
     };
     write().map_err(|e| format!("couldn't save your sharing settings: {e}"))
@@ -215,9 +242,9 @@ pub fn identity() -> Result<Keys, String> {
     let keys = wire::generate_keys();
     let mut plain = keys.private.clone();
     plain.extend_from_slice(&keys.public);
-    let sealed = protect(&plain).ok_or("Windows couldn't encrypt your sharing key")?;
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    std::fs::write(path, sealed).map_err(|e| format!("couldn't save your sharing key: {e}"))?;
+    let sealed = protect(&plain).ok_or("couldn't store your sharing key")?;
+    make_dir().map_err(|e| e.to_string())?;
+    write_private(&path, &sealed).map_err(|e| format!("couldn't save your sharing key: {e}"))?;
     Ok(keys)
 }
 
@@ -229,52 +256,20 @@ pub fn wipe() -> std::io::Result<()> {
     }
 }
 
-fn dpapi(input: &[u8], seal: bool) -> Option<Vec<u8>> {
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
-    use windows::Win32::Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    };
-    let source = CRYPT_INTEGER_BLOB {
-        cbData: u32::try_from(input.len()).ok()?,
-        pbData: input.as_ptr() as *mut u8,
-    };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        if seal {
-            CryptProtectData(
-                &source,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        } else {
-            CryptUnprotectData(
-                &source,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        }
-        .ok()?;
-        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-        let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
-        Some(bytes)
-    }
-}
+/// Marks a secret as one of ours. Linux has no per-user encryption that
+/// works everywhere without a keyring daemon, so a secret is kept in a file
+/// only this user can read (see `write_private`), in a folder only this user
+/// can open (see `make_dir`), like SSH keys are.
+const SEALED: &[u8] = b"sc-secret-1\n";
 
-/// Encrypts so only this Windows user account can read it back.
 pub fn protect(plain: &[u8]) -> Option<Vec<u8>> {
-    dpapi(plain, true)
+    let mut out = SEALED.to_vec();
+    out.extend_from_slice(plain);
+    Some(out)
 }
 
 pub fn unprotect(sealed: &[u8]) -> Option<Vec<u8>> {
-    dpapi(sealed, false)
+    sealed.strip_prefix(SEALED).map(<[u8]>::to_vec)
 }
 
 #[cfg(test)]
@@ -282,11 +277,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secrets_are_encrypted_and_come_back() {
+    fn secrets_come_back_and_junk_does_not() {
         let sealed = protect(b"vault token").unwrap();
-        assert!(!sealed.windows(11).any(|w| w == b"vault token"));
         assert_eq!(unprotect(&sealed).unwrap(), b"vault token");
         assert_eq!(unprotect(b"junk"), None);
+    }
+
+    #[test]
+    fn secrets_are_kept_where_only_this_user_can_read_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("sc-share-private-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("secret");
+        std::fs::write(&f, "old").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&f, b"new").unwrap();
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -303,9 +312,9 @@ mod tests {
     #[test]
     fn downloads_go_inside_the_clips_folder_by_default() {
         let s = Settings {
-            clips_dirs: vec![PathBuf::from(r"D:\Clips")],
+            clips_dirs: vec![PathBuf::from("/mnt/clips")],
             ..Default::default()
         };
-        assert_eq!(s.download_dir(), PathBuf::from(r"D:\Clips\Shared with me"));
+        assert_eq!(s.download_dir(), PathBuf::from("/mnt/clips/Shared with me"));
     }
 }

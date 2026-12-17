@@ -139,42 +139,11 @@ pub fn close_router(port: u16) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Whether Windows counts a network we are on as Public, such as in a cafe.
-/// False when it can't tell. It talks to a Windows service, so keep it off the
-/// window's thread.
+/// Whether a network we are on is marked public, so that the firewall turns
+/// friends away. Windows says so; Linux desktops have no such mark that every
+/// distribution shares, so this says no and leaves the firewall to the person.
 pub fn on_public_network() -> bool {
-    use windows::Win32::Networking::NetworkListManager::{
-        INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
-        NLM_NETWORK_CATEGORY_PUBLIC,
-    };
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-    };
-    unsafe {
-        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-            return false;
-        }
-        let found = (|| -> windows::core::Result<bool> {
-            let manager: INetworkListManager =
-                CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
-            let networks = manager.GetNetworks(NLM_ENUM_NETWORK_CONNECTED)?;
-            loop {
-                let mut one = [None];
-                let mut got = 0;
-                networks.Next(&mut one, Some(&mut got))?;
-                match one[0].take() {
-                    Some(network) if got == 1 => {
-                        if network.GetCategory()? == NLM_NETWORK_CATEGORY_PUBLIC {
-                            return Ok(true);
-                        }
-                    }
-                    _ => return Ok(false),
-                }
-            }
-        })();
-        CoUninitialize();
-        found.unwrap_or(false)
-    }
+    false
 }
 
 #[cfg(test)]
@@ -182,7 +151,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asking_windows_about_the_network_does_not_fail() {
+    fn asking_about_the_network_does_not_fail() {
         // The answer depends on where this runs; asking twice must agree.
         assert_eq!(on_public_network(), on_public_network());
     }

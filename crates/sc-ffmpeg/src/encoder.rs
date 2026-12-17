@@ -8,34 +8,6 @@ use std::ptr;
 
 const TIMEBASE_HZ: i64 = 1_000_000;
 
-/// `AVD3D11VADeviceContext`, which the bindings leave out.
-#[cfg(windows)]
-#[repr(C)]
-struct D3d11Device {
-    device: *mut std::ffi::c_void,
-    device_context: *mut std::ffi::c_void,
-    video_device: *mut std::ffi::c_void,
-    video_context: *mut std::ffi::c_void,
-    lock: *mut std::ffi::c_void,
-    unlock: *mut std::ffi::c_void,
-    lock_ctx: *mut std::ffi::c_void,
-    bind_flags: u32,
-    misc_flags: u32,
-}
-
-/// `AVD3D11VAFramesContext`.
-#[cfg(windows)]
-#[repr(C)]
-struct D3d11Frames {
-    texture: *mut std::ffi::c_void,
-    bind_flags: u32,
-    misc_flags: u32,
-    texture_infos: *mut std::ffi::c_void,
-}
-
-#[cfg(windows)]
-const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
-
 pub struct Encoder {
     ctx: *mut ffi::AVCodecContext,
     device: *mut ffi::AVBufferRef,
@@ -122,113 +94,6 @@ impl Encoder {
         }
     }
 
-    /// An encoder that takes NV12 textures living on `device`, an
-    /// `ID3D11Device`, so frames never pass through ordinary memory.
-    ///
-    /// # Safety
-    /// `device` must be a live `ID3D11Device` pointer.
-    #[cfg(windows)]
-    pub unsafe fn on_gpu(device: *mut std::ffi::c_void, want: Wanted) -> Result<Self> {
-        crate::init()?;
-        let mut last_err = Error::NoEncoder {
-            codec: crate::codec_name(want.codec),
-        };
-        let forced = std::env::var("SC_ENCODER").ok();
-        for &(kind, name) in crate::encode_order(want.codec) {
-            if !matches!(kind, EncoderKind::Nvenc | EncoderKind::Amf)
-                || forced.as_deref().is_some_and(|f| f != name)
-            {
-                continue;
-            }
-            let mut enc = Self::closed(kind, name, want, false);
-            match enc.open_on(device, want) {
-                Ok(()) => {
-                    tracing::info!(encoder = name, "video encoder opened on the graphics card");
-                    return Ok(enc);
-                }
-                Err(e) => {
-                    tracing::debug!(encoder = name, error = %e, "encoder can't stay on the card");
-                    enc.cleanup();
-                    last_err = e;
-                }
-            }
-        }
-        Err(last_err)
-    }
-
-    #[cfg(windows)]
-    unsafe fn open_on(&mut self, device: *mut std::ffi::c_void, want: Wanted) -> Result<()> {
-        let fail = |ctx: &'static str, code: i32| Error::Av { code, ctx };
-        self.device = ffi::av_hwdevice_ctx_alloc(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA);
-        if self.device.is_null() {
-            return Err(fail("av_hwdevice_ctx_alloc", -1));
-        }
-        let dctx = (*self.device).data as *mut ffi::AVHWDeviceContext;
-        let d3d = (*dctx).hwctx as *mut D3d11Device;
-        // ffmpeg releases the device when the context goes, so give it a reference.
-        add_ref(device);
-        (*d3d).device = device;
-        let rc = ffi::av_hwdevice_ctx_init(self.device);
-        if rc < 0 {
-            return Err(fail("av_hwdevice_ctx_init", rc));
-        }
-        self.frames = ffi::av_hwframe_ctx_alloc(self.device);
-        if self.frames.is_null() {
-            return Err(fail("av_hwframe_ctx_alloc", -1));
-        }
-        let fctx = (*self.frames).data as *mut ffi::AVHWFramesContext;
-        (*fctx).format = ffi::AVPixelFormat::AV_PIX_FMT_D3D11;
-        (*fctx).sw_format = ffi::AVPixelFormat::AV_PIX_FMT_NV12;
-        (*fctx).width = self.width;
-        (*fctx).height = self.height;
-        (*((*fctx).hwctx as *mut D3d11Frames)).bind_flags = D3D11_BIND_RENDER_TARGET;
-        let rc = ffi::av_hwframe_ctx_init(self.frames);
-        if rc < 0 {
-            return Err(fail("av_hwframe_ctx_init", rc));
-        }
-        self.open(want)
-    }
-
-    /// Takes a texture from the encoder's own pool, lets `draw` fill it (the
-    /// `ID3D11Texture2D` and the slice in it) and encodes it.
-    #[cfg(windows)]
-    pub fn push_texture(
-        &mut self,
-        pts_nanos: i64,
-        draw: impl FnOnce(*mut std::ffi::c_void, usize) -> bool,
-    ) -> Result<Vec<EncodedPacket>> {
-        unsafe {
-            let mut frame = ffi::av_frame_alloc();
-            let rc = ffi::av_hwframe_get_buffer(self.frames, frame, 0);
-            if rc < 0 {
-                ffi::av_frame_free(&mut frame);
-                return Err(Error::Av {
-                    code: rc,
-                    ctx: "av_hwframe_get_buffer",
-                });
-            }
-            if !draw((*frame).data[0].cast(), (*frame).data[1] as usize) {
-                ffi::av_frame_free(&mut frame);
-                return Ok(Vec::new());
-            }
-            let base = *self.base_ns.get_or_insert(pts_nanos);
-            let pts = (pts_nanos - base) / (1_000_000_000 / TIMEBASE_HZ);
-            if self.key_due(pts) {
-                (*frame).pict_type = ffi::AVPictureType::AV_PICTURE_TYPE_I;
-            }
-            (*frame).pts = pts;
-            let rc = ffi::avcodec_send_frame(self.ctx, frame);
-            ffi::av_frame_free(&mut frame);
-            if rc < 0 {
-                return Err(Error::Av {
-                    code: rc,
-                    ctx: "avcodec_send_frame",
-                });
-            }
-            self.drain()
-        }
-    }
-
     /// Whether the frame at `pts_us` should start afresh. Counted in time, not
     /// frames, so clips can still be cut anywhere when frames are far apart.
     fn key_due(&mut self, pts_us: i64) -> bool {
@@ -293,8 +158,6 @@ impl Encoder {
             bgra_format(self.kind)
         } else if self.frames.is_null() {
             ffi::AVPixelFormat::AV_PIX_FMT_NV12
-        } else if cfg!(windows) {
-            ffi::AVPixelFormat::AV_PIX_FMT_D3D11
         } else {
             ffi::AVPixelFormat::AV_PIX_FMT_VAAPI
         };
@@ -520,15 +383,6 @@ fn key_every_us(gop_frames: u32, fps: u32) -> i64 {
     i64::from(gop_frames.max(1)) * TIMEBASE_HZ / fps - TIMEBASE_HZ / (2 * fps)
 }
 
-#[cfg(windows)]
-/// `IUnknown::AddRef` on a COM object.
-#[cfg(windows)]
-unsafe fn add_ref(object: *mut std::ffi::c_void) {
-    type AddRef = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
-    let table = *(object as *const *const AddRef);
-    (*table.add(1))(object);
-}
-
 unsafe fn copy_plane(dst: *mut u8, dst_stride: usize, src: &[u8], w: usize, rows: usize) {
     for row in 0..rows {
         ptr::copy_nonoverlapping(src[row * w..].as_ptr(), dst.add(row * dst_stride), w);
@@ -630,5 +484,45 @@ impl Drop for CodecParams {
 impl Encoder {
     pub fn codec_params(&self) -> Result<CodecParams> {
         CodecParams::from_context(self.ctx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// H.265 runs on the graphics card or not at all, so a machine without one
+    /// that can encode it (CI) skips this.
+    #[test]
+    fn hevc_encodes_on_the_graphics_card_when_there_is_one() {
+        let want = Wanted {
+            codec: Codec::Hevc,
+            width: 320,
+            height: 240,
+            fps: 30,
+            bitrate_kbps: 2_000,
+            gop_frames: 30,
+        };
+        let mut enc = match Encoder::in_memory(want, false) {
+            Ok(e) => e,
+            Err(Error::NoEncoder { .. }) | Err(Error::Av { .. }) => return,
+            Err(e) => panic!("{e}"),
+        };
+        assert_ne!(enc.kind(), EncoderKind::Software);
+        eprintln!("hevc on {}", enc.name());
+        let (w, h) = (320usize, 240usize);
+        let mut packets = Vec::new();
+        for i in 0..30i64 {
+            let mut nv12 = vec![16u8; w * h * 3 / 2];
+            for (k, px) in nv12[..w * h].iter_mut().enumerate() {
+                *px = ((k as i64 + i * 7) % 220 + 16) as u8;
+            }
+            packets.extend(enc.push_nv12(&nv12, i * 33_333_333).unwrap());
+        }
+        packets.extend(enc.flush().unwrap());
+        assert!(packets.len() >= 25, "{} packets", packets.len());
+        assert!(packets[0].keyframe);
+        let params = enc.codec_params().unwrap();
+        assert!(unsafe { (*params.as_ptr()).extradata_size } > 0);
     }
 }

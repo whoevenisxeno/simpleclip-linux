@@ -1,6 +1,7 @@
 pub mod app;
 pub mod data;
 pub mod decoder;
+pub mod desk;
 pub mod invite;
 pub mod known;
 pub mod look;

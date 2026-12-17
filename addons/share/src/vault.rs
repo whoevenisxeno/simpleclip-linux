@@ -325,9 +325,6 @@ fn proof_of(id: &str, nonce: &str) -> String {
 /// Writes at a place in the file without moving a shared position.
 fn write_all_at(file: &std::fs::File, mut buf: &[u8], mut at: u64) -> std::io::Result<()> {
     while !buf.is_empty() {
-        #[cfg(windows)]
-        let n = std::os::windows::fs::FileExt::seek_write(file, buf, at)?;
-        #[cfg(unix)]
         let n = std::os::unix::fs::FileExt::write_at(file, buf, at)?;
         if n == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());

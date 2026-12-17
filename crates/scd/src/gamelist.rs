@@ -53,7 +53,11 @@ pub fn find(exe: &Path) -> Option<Game> {
     // Wine and Proton give Windows paths (`Z:\\...\\game.exe`), which Linux does
     // not split on `\\`, so both kinds are cut at either separator.
     let full = exe.to_str()?.to_lowercase().replace('\\', "/");
-    let program = full.rsplit('/').next().filter(|p| !p.is_empty())?.to_string();
+    let program = full
+        .rsplit('/')
+        .next()
+        .filter(|p| !p.is_empty())?
+        .to_string();
     let entries = by_program().get(program.as_str())?;
     let by_folders = entries
         .iter()

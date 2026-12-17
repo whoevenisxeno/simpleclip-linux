@@ -163,10 +163,7 @@ fn nothing_is_saved_while_the_add_on_is_switched_off() {
 
 #[test]
 fn the_add_on_exits_when_the_program_that_started_it_is_gone() {
-    let mut parent = Command::new("cmd")
-        .args(["/C", "ping -n 4 127.0.0.1 >nul"])
-        .spawn()
-        .unwrap();
+    let mut parent = Command::new("sleep").arg("3").spawn().unwrap();
     let dir = std::env::temp_dir().join(format!("sc-events-orphan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

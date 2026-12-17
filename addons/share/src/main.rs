@@ -1,29 +1,12 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
 use sc_share::app::{self, inbox};
 use sc_share::{data, net};
 use std::path::PathBuf;
 
-/// SimpleClip reads our output until every handle to it is closed. Without
-/// this, the window we start would keep it open and the button would hang.
-fn keep_pipes_to_ourselves() {
-    use windows::Win32::Foundation::{SetHandleInformation, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
-    use windows::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        unsafe {
-            if let Ok(handle) = GetStdHandle(which) {
-                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
-            }
-        }
-    }
-}
-
 fn start_window() -> std::io::Result<()> {
     use std::process::{Command, Stdio};
-    keep_pipes_to_ourselves();
-    std::fs::create_dir_all(data::dir())?;
+    // Rust opens files close-on-exec and the window gets no pipes of ours, so
+    // SimpleClip's read of our answer ends when we do.
+    data::make_dir()?;
     Command::new(std::env::current_exe()?)
         .current_dir(data::dir())
         .stdin(Stdio::null())
@@ -92,6 +75,8 @@ fn main() {
             Some("--clip") => request.picked.extend(args.next().map(PathBuf::from)),
             Some("--clips" | "--also") => request.clips.extend(args.next().map(PathBuf::from)),
             // SimpleClip 7.7.0 and later: show ourselves inside its window.
+            // Windows only: a page inside SimpleClip's window. Linux shows
+            // pages as windows of their own, so it is never passed.
             Some("--host") => parent = args.next().and_then(|a| a.to_str()?.parse::<isize>().ok()),
             Some("--hosted") => hosted = true,
             Some("--ask") => ask = true,

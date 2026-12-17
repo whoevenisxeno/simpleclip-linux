@@ -24,7 +24,14 @@ pub fn run(daemon: &Daemon, id: &str) {
 
 /// Run the n-th of the user's own shortcuts (Settings > Hotkeys > More shortcuts).
 pub fn shortcut(daemon: &Daemon, index: usize) {
-    let chosen = daemon.config.read().unwrap().hotkeys.extra.get(index).cloned();
+    let chosen = daemon
+        .config
+        .read()
+        .unwrap()
+        .hotkeys
+        .extra
+        .get(index)
+        .cloned();
     match chosen {
         Some(h) => run_action(daemon, h.action, h.secs),
         None => tracing::warn!(index, "no such shortcut"),

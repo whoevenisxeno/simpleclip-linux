@@ -4,12 +4,7 @@ mod cs2;
 mod dota;
 mod engine;
 mod ipc;
-mod league;
-#[cfg(windows)]
-mod ocr;
 mod parent;
-mod proc;
-mod r6;
 
 use engine::{describe_kills, Engine, Event, Game};
 use sc_core::addon::{self, EventsStatus};
@@ -27,12 +22,6 @@ struct Shared {
     port_busy: AtomicBool,
     cs2_last_payload: AtomicU64,
     dota_last_payload: AtomicU64,
-    league_wanted: AtomicBool,
-    league_in_game: AtomicBool,
-    r6_wanted: AtomicBool,
-    r6_running: AtomicBool,
-    r6_reading: AtomicBool,
-    ocr_missing: AtomicBool,
 }
 
 #[derive(Default)]
@@ -142,99 +131,6 @@ fn spawn_state_feed(port: u16, tx: mpsc::Sender<Event>, shared: Arc<Shared>) {
     });
 }
 
-fn spawn_league(tx: mpsc::Sender<Event>, shared: Arc<Shared>) {
-    std::thread::spawn(move || {
-        let mut tracker = league::Tracker::default();
-        loop {
-            if !shared.league_wanted.load(Ordering::Relaxed) {
-                shared.league_in_game.store(false, Ordering::Relaxed);
-                tracker.reset();
-                std::thread::sleep(Duration::from_secs(3));
-                continue;
-            }
-            match league::poll() {
-                Some(snapshot) => {
-                    shared.league_in_game.store(true, Ordering::Relaxed);
-                    if let Some(kills) = tracker.feed(&snapshot.me, &snapshot.events) {
-                        let _ = tx.send(Event::Kill(Game::League, kills));
-                    }
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-                None => {
-                    shared.league_in_game.store(false, Ordering::Relaxed);
-                    tracker.reset();
-                    std::thread::sleep(Duration::from_secs(5));
-                }
-            }
-        }
-    });
-}
-
-#[cfg(windows)]
-fn spawn_r6(tx: mpsc::Sender<Event>, shared: Arc<Shared>) {
-    std::thread::spawn(move || {
-        let reader = ocr::Reader::new();
-        if reader.is_none() {
-            shared.ocr_missing.store(true, Ordering::Relaxed);
-        }
-        let mut tracker = r6::Tracker::default();
-        let mut team_tracker = r6::Tracker::default();
-        let mut checked = Instant::now() - Duration::from_secs(60);
-        loop {
-            let Some(reader) = reader.as_ref() else {
-                std::thread::sleep(Duration::from_secs(5));
-                continue;
-            };
-            if !shared.r6_wanted.load(Ordering::Relaxed) {
-                shared.r6_running.store(false, Ordering::Relaxed);
-                shared.r6_reading.store(false, Ordering::Relaxed);
-                std::thread::sleep(Duration::from_secs(3));
-                continue;
-            }
-            if checked.elapsed() > Duration::from_secs(3) {
-                checked = Instant::now();
-                shared
-                    .r6_running
-                    .store(proc::running(r6::PROCESS), Ordering::Relaxed);
-            }
-            if !shared.r6_running.load(Ordering::Relaxed) {
-                shared.r6_reading.store(false, Ordering::Relaxed);
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-            match ipc::grab_region(r6::REGION) {
-                Ok(grab) => {
-                    shared.r6_reading.store(true, Ordering::Relaxed);
-                    let (w, h) = (grab.width, grab.height);
-                    if let Some(lines) = reader.read(&grab.gray, w, h) {
-                        let planes = grab.tint.as_deref().map(|tint| r6::Planes {
-                            tint,
-                            width: w,
-                            height: h,
-                        });
-                        let reading = r6::read_feed(&lines, w as f32, planes.as_ref());
-                        let now = Instant::now();
-                        if let Some(kills) = tracker.feed(reading.kills, now) {
-                            let _ = tx.send(Event::Kill(Game::R6, kills));
-                        }
-                        if team_tracker.feed(reading.team_kills, now).is_some() {
-                            let _ = tx.send(Event::TeamKill(Game::R6));
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(350));
-                }
-                Err(_) => {
-                    shared.r6_reading.store(false, Ordering::Relaxed);
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-            }
-        }
-    });
-}
-
-#[cfg(not(windows))]
-fn spawn_r6(_tx: mpsc::Sender<Event>, _shared: Arc<Shared>) {}
-
 fn run(options: Options) {
     let Some(dir) = options.dir.clone().or_else(addon::events_dir) else {
         return;
@@ -249,9 +145,7 @@ fn run(options: Options) {
     let shared = Arc::new(Shared::default());
     let (tx, rx) = mpsc::channel::<Event>();
 
-    spawn_state_feed(port, tx.clone(), shared.clone());
-    spawn_league(tx.clone(), shared.clone());
-    spawn_r6(tx, shared.clone());
+    spawn_state_feed(port, tx, shared.clone());
 
     let mut engine = Engine::new(settings.clone(), ipc::DaemonSaver);
     let mut setup = Setup::default();
@@ -261,16 +155,6 @@ fn run(options: Options) {
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(Event::Kill(game, kills)) => engine.kill(game, kills, Instant::now()),
-            Ok(Event::TeamKill(game)) => {
-                if let Some(out) = engine.team_kill(game) {
-                    let what = format!("Team kill in {}", out.game.name());
-                    last_event = Some(match out.result {
-                        Ok(()) => format!("{what}, test notification shown (not counted)"),
-                        Err(e) => format!("{what}, could not show the test notification: {e}"),
-                    });
-                    last_status = long_ago;
-                }
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -294,12 +178,6 @@ fn run(options: Options) {
                 engine.set_settings(fresh);
                 last_cfg = long_ago;
             }
-            shared
-                .league_wanted
-                .store(settings.enabled && settings.league, Ordering::Relaxed);
-            shared
-                .r6_wanted
-                .store(settings.enabled && settings.r6, Ordering::Relaxed);
         }
         if settings.enabled
             && !options.no_cfg
@@ -370,27 +248,13 @@ fn status_now(
         &shared.dota_last_payload,
         now,
     );
-    let league = if !(on && settings.league) {
-        "off"
-    } else if shared.league_in_game.load(Ordering::Relaxed) {
-        "in-game"
-    } else {
-        "waiting"
-    };
-    let r6 = if !(on && settings.r6) {
-        "off"
-    } else if shared.ocr_missing.load(Ordering::Relaxed) {
-        "ocr-missing"
-    } else if shared.r6_reading.load(Ordering::Relaxed) {
-        "watching"
-    } else {
-        "waiting"
-    };
+    // League of Legends and Rainbow Six Siege do not run on Linux: their
+    // anti-cheat refuses it.
     EventsStatus {
         version: VERSION.to_string(),
         cs2: cs2.to_string(),
-        league: league.to_string(),
-        r6: r6.to_string(),
+        league: "off".to_string(),
+        r6: "off".to_string(),
         dota2: dota2.to_string(),
         last_event: last_event.clone(),
         updated: now,
@@ -420,6 +284,12 @@ mod tests {
     }
 
     #[test]
+    fn games_that_cannot_run_on_linux_always_say_off() {
+        let s = status_now(&on(), &Shared::default(), &found(), &None);
+        assert_eq!((s.league.as_str(), s.r6.as_str()), ("off", "off"));
+    }
+
+    #[test]
     fn the_status_says_off_when_the_add_on_is_off() {
         let s = status_now(
             &EventsSettings::default(),
@@ -434,14 +304,12 @@ mod tests {
     fn the_status_follows_what_the_games_are_doing() {
         let shared = Shared::default();
         let s = status_now(&on(), &shared, &found(), &None);
-        assert_eq!(seen(&s), ["waiting"; 4]);
+        assert_eq!(seen(&s), ["waiting", "off", "off", "waiting"]);
         let now = addon::now_secs();
         shared.cs2_last_payload.store(now, Ordering::Relaxed);
         shared.dota_last_payload.store(now, Ordering::Relaxed);
-        shared.league_in_game.store(true, Ordering::Relaxed);
-        shared.r6_reading.store(true, Ordering::Relaxed);
         let s = status_now(&on(), &shared, &found(), &Some("Double kill".into()));
-        assert_eq!(seen(&s), ["connected", "in-game", "watching", "connected"]);
+        assert_eq!(seen(&s), ["connected", "off", "off", "connected"]);
         assert_eq!(s.last_event.as_deref(), Some("Double kill"));
         shared.cs2_last_payload.store(now - 60, Ordering::Relaxed);
         let s = status_now(&on(), &shared, &found(), &None);
@@ -458,23 +326,20 @@ mod tests {
             ("not-found", "not-found")
         );
         shared.port_busy.store(true, Ordering::Relaxed);
-        shared.ocr_missing.store(true, Ordering::Relaxed);
         let s = status_now(&on(), &shared, &Setup::default(), &None);
         assert_eq!(
             (s.cs2.as_str(), s.dota2.as_str()),
             ("port-busy", "port-busy")
         );
-        assert_eq!(s.r6, "ocr-missing");
     }
 
     #[test]
     fn a_game_can_be_unticked_on_its_own() {
         let shared = Shared::default();
         let mut s = on();
-        s.league = false;
-        s.r6 = false;
+        s.dota2 = false;
         let status = status_now(&s, &shared, &found(), &None);
-        assert_eq!(seen(&status), ["waiting", "off", "off", "waiting"]);
+        assert_eq!(seen(&status), ["waiting", "off", "off", "off"]);
     }
 
     #[test]
@@ -596,9 +461,8 @@ mod end_to_end {
         let mut engine = Engine::new(settings, Count(saves.clone()));
         let t0 = Instant::now();
         for event in seen {
-            if let Event::Kill(game, kills) = event {
-                engine.kill(game, kills, t0);
-            }
+            let Event::Kill(game, kills) = event;
+            engine.kill(game, kills, t0);
         }
         let out = engine.tick(t0 + Duration::from_secs(5)).unwrap();
         assert_eq!(out.kills, 2);

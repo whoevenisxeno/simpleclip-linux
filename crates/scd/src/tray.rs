@@ -225,8 +225,14 @@ mod tests {
         };
         let icons = [
             tray_icon_image(base),
-            tray_icon_image(Shown { paused: true, ..base }),
-            tray_icon_image(Shown { waiting: true, ..base }),
+            tray_icon_image(Shown {
+                paused: true,
+                ..base
+            }),
+            tray_icon_image(Shown {
+                waiting: true,
+                ..base
+            }),
             tray_icon_image(Shown {
                 accent: [255, 90, 90],
                 ..base

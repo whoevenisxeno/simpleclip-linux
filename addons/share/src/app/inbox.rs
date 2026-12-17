@@ -4,7 +4,6 @@
 use crate::data;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -54,9 +53,10 @@ pub fn claim_window() -> Option<File> {
         .write(true)
         .create(true)
         .truncate(false)
-        .share_mode(0)
         .open(data::dir().join("window.lock"))
         .ok()
+        // Held until the window closes, or the add-on ends in any way.
+        .filter(|f| f.try_lock().is_ok())
 }
 
 pub fn window_open() -> bool {

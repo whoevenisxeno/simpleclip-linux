@@ -58,7 +58,9 @@ enum Command {
     ChooseScreen,
     /// Run one of your own shortcuts (Settings > Hotkeys > More shortcuts),
     /// counting from 0.
-    Shortcut { index: u32 },
+    Shortcut {
+        index: u32,
+    },
     /// List displays that can be captured.
     Monitors,
     AudioDevices,

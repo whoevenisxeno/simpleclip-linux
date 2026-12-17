@@ -199,9 +199,8 @@ const TREE_DEPTH: usize = 8;
 const TREE_FILES: usize = 5000;
 
 fn is_link(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    // Shortcuts to other places would take whatever they point at along.
-    meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
+    // Links to other places would take whatever they point at along.
+    meta.file_type().is_symlink()
 }
 
 /// Everything under the folders given, and loose files given with them.
@@ -751,24 +750,11 @@ impl App {
                     self.note(true, format!("Already on this PC: {file}"));
                 }
             }
-            After::CopyFile => {
-                let list = [file];
-                let put = clipboard_win::Clipboard::new_attempts(10).and_then(|_open| {
-                    clipboard_win::raw::set_file_list_with(&list, clipboard_win::options::DoClear)
-                });
-                match put {
-                    Ok(()) => {
-                        self.note(true, "Copied. Paste it in Discord or any chat with Ctrl+V")
-                    }
-                    Err(_) => self.note(false, "The clipboard is busy, try again"),
-                }
-            }
-            After::Show => {
-                use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new("explorer")
-                    .raw_arg(format!("/select,\"{file}\""))
-                    .spawn();
-            }
+            After::CopyFile => match crate::desk::copy_file(path) {
+                Ok(()) => self.note(true, "Copied. Paste it in Discord or any chat with Ctrl+V"),
+                Err(e) => self.note(false, e),
+            },
+            After::Show => crate::desk::reveal(path),
             After::Play | After::Edit | After::Compress => {
                 let what = match after {
                     After::Edit => "edit",
@@ -779,7 +765,7 @@ impl App {
                     self.vault.details = None;
                     ctx.request_repaint();
                 } else if after == After::Play {
-                    let _ = std::process::Command::new("explorer").arg(path).spawn();
+                    crate::desk::open_path(path);
                 } else {
                     self.note(
                         false,
@@ -1106,7 +1092,7 @@ pub fn poll(app: &mut App, ctx: &egui::Context) {
                     app.vault.key_text.clear();
                     app.vault.switch("shared", ctx);
                 }
-                None => app.vault.error = Some("Windows couldn't encrypt the vault key".into()),
+                None => app.vault.error = Some("couldn't store the vault key".into()),
             },
             Err(e) => app.vault.error = Some(e),
         }
@@ -1523,7 +1509,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
                 }
                 if widgets::icon_button(
                     ui,
-                    if list { "\u{E80A}" } else { "\u{E8FD}" },
+                    if list {
+                        theme::icon::GRID
+                    } else {
+                        theme::icon::LIST
+                    },
                     if list { "Grid" } else { "List" },
                     if list {
                         "Show as a grid"

@@ -4,9 +4,9 @@ use crate::theme::{self, pal_ui};
 use crate::widgets::{self, section};
 use egui::{vec2, Align, Layout, RichText, Sense, Ui};
 use sc_core::config::{
-    describe_secs, AudioTracks, EventsSettings, ExtraHotkey, FolderPolicy,
-    HotkeyAction, HotkeySettings, PopupPosition, PopupStyle, SaveSound, MAX_EXTRA_HOTKEYS,
-    MAX_VOLUME_PERCENT, SAVE_LAST_CHOICES,
+    describe_secs, AudioTracks, EventsSettings, ExtraHotkey, FolderPolicy, HotkeyAction,
+    HotkeySettings, PopupPosition, PopupStyle, SaveSound, MAX_EXTRA_HOTKEYS, MAX_VOLUME_PERCENT,
+    SAVE_LAST_CHOICES,
 };
 use sc_core::encode::Codec;
 use std::time::Duration;
@@ -1357,24 +1357,16 @@ fn events_options(
     status: Option<&sc_core::addon::EventsStatus>,
     ui: &mut Ui,
 ) {
-    use crate::addon::{cs2_text, dota_text, league_text, r6_text};
+    use crate::addon::{cs2_text, dota_text};
     let cs2_line = cs2_text(status, events.enabled && events.cs2);
-    let league_line = league_text(status, events.enabled && events.league);
-    let r6_line = r6_text(status, events.enabled && events.r6);
     let dota_line = dota_text(status, events.enabled && events.dota2);
     ui.add_enabled_ui(events.enabled, |ui| {
         section(ui, Some("Games"), |s| {
-            s.row("Rainbow Six Siege", Some(&r6_line), |ui| {
-                widgets::toggle(ui, &mut events.r6);
-            });
             s.row("Counter-Strike 2", Some(&cs2_line), |ui| {
                 widgets::toggle(ui, &mut events.cs2);
             });
             s.row("Dota 2", Some(&dota_line), |ui| {
                 widgets::toggle(ui, &mut events.dota2);
-            });
-            s.row("League of Legends", Some(&league_line), |ui| {
-                widgets::toggle(ui, &mut events.league);
             });
         });
         section(ui, Some("Saving"), |s| {
@@ -1455,7 +1447,7 @@ fn events_dialog(ui: &mut Ui) -> Option<bool> {
             ui.add_space(8.0);
             widgets::secondary(
                 ui,
-                "It saves a clip by itself when you get a multi-kill in Rainbow Six Siege, Counter-Strike 2, Dota 2 or League of Legends. For CS2 and Dota 2 it adds one small file to the game's cfg folder. For Rainbow Six Siege it reads the kill feed on your screen, and only looks for your own kills. It only talks to your own computer. You can turn it off or remove it here at any time.",
+                "It saves a clip by itself when you get a multi-kill in Counter-Strike 2 or Dota 2. It adds one small file to each game's cfg folder, so the game tells it about your kills. It only talks to your own computer. You can turn it off or remove it here at any time.",
             );
             ui.add_space(8.0);
             widgets::secondary(
@@ -2724,27 +2716,22 @@ mod addon_shop_tests {
         let mut shop = events_shop(
             true,
             Some(EventsStatus {
-                r6: "watching".into(),
                 dota2: "not-found".into(),
                 cs2: "connected".into(),
-                league: "waiting".into(),
                 updated: now_secs(),
                 ..Default::default()
             }),
         );
         frames(&mut h, &mut cfg, &mut shop);
-        for name in [
-            "Rainbow Six Siege",
-            "Counter-Strike 2",
-            "Dota 2",
-            "League of Legends",
-        ] {
+        for name in ["Counter-Strike 2", "Dota 2"] {
             assert!(h.has(name), "{name}");
         }
-        assert!(h.has("Watching the kill feed"));
+        // Their anti-cheat keeps these off Linux, so they are not offered.
+        for name in ["Rainbow Six Siege", "League of Legends"] {
+            assert!(!h.has(name), "{name}");
+        }
         assert!(h.has("Connected to the game"));
         assert!(h.has("Not found in your Steam folders"));
-        assert!(h.has("Waiting for a match"));
     }
 
     #[test]
@@ -2752,7 +2739,7 @@ mod addon_shop_tests {
         let mut h = Harness::new();
         let mut cfg = Config::default();
         cfg.events.enabled = true;
-        cfg.events.r6 = false;
+        cfg.events.dota2 = false;
         let mut shop = events_shop(true, None);
         frames(&mut h, &mut cfg, &mut shop);
         assert!(h.has("Off"));
@@ -2761,8 +2748,8 @@ mod addon_shop_tests {
         assert!(cfg.events.test_mode);
         switch(&mut h, &mut cfg, &mut shop, "Test mode");
         assert!(!cfg.events.test_mode);
-        switch(&mut h, &mut cfg, &mut shop, "Rainbow Six Siege");
-        assert!(cfg.events.r6);
+        switch(&mut h, &mut cfg, &mut shop, "Dota 2");
+        assert!(cfg.events.dota2);
     }
 
     #[test]

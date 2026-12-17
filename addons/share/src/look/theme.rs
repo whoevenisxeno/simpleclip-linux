@@ -88,71 +88,68 @@ pub fn icons() -> FontFamily {
     FontFamily::Name("icons".into())
 }
 
+/// Icon glyphs from the Phosphor icon font (MIT), the same pictures the
+/// Windows add-on draws from Segoe Fluent Icons.
 pub mod icon {
-    pub const HOME: &str = "\u{E80F}";
-    pub const CLIPS: &str = "\u{E714}";
-    pub const SETTINGS: &str = "\u{E713}";
-    pub const PLAY: &str = "\u{E768}";
-    pub const PAUSE: &str = "\u{E769}";
-    pub const CAMERA: &str = "\u{E722}";
-    pub const DELETE: &str = "\u{E74D}";
-    pub const FOLDER: &str = "\u{E8B7}";
-    pub const CUT: &str = "\u{E8C6}";
-    pub const SAVE: &str = "\u{E74E}";
-    pub const SEARCH: &str = "\u{E721}";
-    pub const REFRESH: &str = "\u{E72C}";
-    pub const BACK: &str = "\u{E72B}";
-    pub const TAG: &str = "\u{E8EC}";
-    pub const ADD: &str = "\u{E710}";
-    pub const MORE: &str = "\u{E712}";
-    pub const COPY: &str = "\u{E8C8}";
-    pub const SHARE: &str = "\u{E72D}";
-    pub const SHUFFLE: &str = "\u{E8B1}";
-    pub const TEXT: &str = "\u{E8D2}";
+    use egui_phosphor::regular as p;
+    pub const HOME: &str = p::HOUSE;
+    pub const CLIPS: &str = p::FILM_STRIP;
+    pub const SETTINGS: &str = p::GEAR;
+    pub const PLAY: &str = p::PLAY;
+    pub const PAUSE: &str = p::PAUSE;
+    pub const CAMERA: &str = p::CAMERA;
+    pub const DELETE: &str = p::TRASH;
+    pub const FOLDER: &str = p::FOLDER;
+    pub const CUT: &str = p::SCISSORS;
+    pub const SAVE: &str = p::FLOPPY_DISK;
+    pub const SEARCH: &str = p::MAGNIFYING_GLASS;
+    pub const REFRESH: &str = p::ARROW_CLOCKWISE;
+    pub const BACK: &str = p::ARROW_LEFT;
+    pub const TAG: &str = p::TAG;
+    pub const ADD: &str = p::PLUS;
+    pub const MORE: &str = p::DOTS_THREE;
+    pub const COPY: &str = p::COPY;
+    pub const SHARE: &str = p::SHARE_NETWORK;
+    pub const SHUFFLE: &str = p::SHUFFLE;
+    pub const TEXT: &str = p::TEXT_T;
+    pub const JOIN: &str = p::ARROWS_LEFT_RIGHT;
+    pub const INVITE: &str = p::USER_PLUS;
+    pub const TICK: &str = p::CHECK;
+    pub const GRID: &str = p::SQUARES_FOUR;
+    pub const LIST: &str = p::LIST_BULLETS;
 }
 
+static INTER: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+static INTER_SEMIBOLD: &[u8] = include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf");
+
+/// Geist leads, Inter fills in what Geist has no glyph for, and Phosphor
+/// draws the icons: all built in, the same as SimpleClip.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let load = |file: &str| std::fs::read(format!("{dir}\\Fonts\\{file}")).ok();
-
-    // Geist leads; Segoe UI fills in whatever it has no glyph for.
     let regular: &[u8] = include_bytes!("../../../../assets/fonts/Geist-400.ttf");
     let strong: &[u8] = include_bytes!("../../../../assets/fonts/Geist-600.ttf");
-    for (name, bytes) in [("geist", regular), ("geist-semibold", strong)] {
+    for (name, bytes) in [
+        ("geist", regular),
+        ("geist-semibold", strong),
+        ("inter", INTER),
+        ("inter-semibold", INTER_SEMIBOLD),
+    ] {
         fonts
             .font_data
             .insert(name.into(), egui::FontData::from_static(bytes));
     }
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     proportional.insert(0, "geist".into());
-    if let Some(bytes) = load("segoeui.ttf") {
-        fonts
-            .font_data
-            .insert("ui".into(), egui::FontData::from_owned(bytes));
-        proportional.insert(1, "ui".into());
-    }
-    let mut family = vec!["geist-semibold".to_string()];
-    if let Some(bytes) = load("seguisb.ttf") {
-        fonts
-            .font_data
-            .insert("ui-semibold".into(), egui::FontData::from_owned(bytes));
-        family.push("ui-semibold".into());
-    }
+    proportional.insert(1, "inter".into());
+    let mut family = vec!["geist-semibold".to_string(), "inter-semibold".to_string()];
     family.extend(fonts.families[&FontFamily::Proportional].clone());
     fonts.families.insert(semibold(), family);
-    let icon_bytes = load("SegoeIcons.ttf").or_else(|| load("segmdl2.ttf"));
-    let has_icons = icon_bytes.is_some();
-    if let Some(bytes) = icon_bytes {
-        fonts
-            .font_data
-            .insert("icons".into(), egui::FontData::from_owned(bytes));
-        fonts.families.insert(icons(), vec!["icons".into()]);
-    } else {
-        fonts.families.insert(icons(), vec![]);
-    }
+    fonts
+        .font_data
+        .insert("icons".into(), egui_phosphor::Variant::Regular.font_data());
+    fonts.families.insert(icons(), vec!["icons".into()]);
     ctx.set_fonts(fonts);
-    ctx.data_mut(|d| d.insert_persisted(egui::Id::new("has_icons"), has_icons));
+    ctx.data_mut(|d| d.insert_persisted(egui::Id::new("has_icons"), true));
 }
 
 pub fn has_icons(ctx: &egui::Context) -> bool {

@@ -8,68 +8,46 @@ pub fn temp(name: &str) -> PathBuf {
     dir
 }
 
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
+/// Speaks each item into a WAV with Piper, the same way a player would: a
+/// sentence first, then each line with a pause after it.
+///
+/// Needs `SC_PIPER` (the piper program) and `SC_PIPER_VOICE` (a voice .onnx),
+/// plus `SC_VOSK_LIB` and `SC_VOSK_MODEL` for the add-on to listen with.
+/// Without them the test is skipped.
 pub fn speak(dir: &Path, items: &[(&str, &[&str])]) -> Option<Vec<PathBuf>> {
-    let paths: Vec<PathBuf> = items
-        .iter()
-        .map(|(name, _)| dir.join(format!("{name}.wav")))
-        .collect();
-    let list: Vec<String> = items
-        .iter()
-        .zip(&paths)
-        .map(|((_, lines), path)| {
-            let lines: Vec<String> = lines.iter().map(|l| quote(l)).collect();
-            format!(
-                "[void]$items.Add(@({}, @({})))",
-                quote(&path.to_string_lossy()),
-                lines.join(", ")
-            )
-        })
-        .collect();
-    let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Speech
-$r = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
-if ($r.Count -eq 0) {{ 'no-recognizer'; exit 0 }}
-$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$v = $s.GetInstalledVoices($r[0].Culture) | Where-Object {{ $_.Enabled }} | Select-Object -First 1
-if (-not $v) {{ 'no-voice'; exit 0 }}
-$s.SelectVoice($v.VoiceInfo.Name)
-$items = New-Object System.Collections.ArrayList
-{}
-foreach ($item in $items) {{
-  $b = New-Object System.Speech.Synthesis.PromptBuilder($s.Voice.Culture)
-  $b.AppendText('I am going to play a round now.')
-  $b.AppendBreak([TimeSpan]::FromMilliseconds(900))
-  foreach ($line in $item[1]) {{ $b.AppendText($line); $b.AppendBreak([TimeSpan]::FromMilliseconds(1200)) }}
-  $s.SetOutputToWaveFile($item[0])
-  $s.Speak($b)
-  $s.SetOutputToNull()
-}}
-'ok'"#,
-        list.join("\n")
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .ok()?;
-    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if said != "ok" {
-        eprintln!(
-            "skipped: text to speech is not usable here ({said}) {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+    let need = ["SC_PIPER", "SC_PIPER_VOICE", "SC_VOSK_LIB", "SC_VOSK_MODEL"];
+    if let Some(missing) = need.iter().find(|v| std::env::var_os(v).is_none()) {
+        eprintln!("skipped: {missing} is not set, so there is no speech to test with");
         return None;
     }
-    for p in &paths {
-        assert!(
-            p.exists(),
-            "text to speech ran but {} is missing",
-            p.display()
-        );
+    let piper = std::env::var_os("SC_PIPER").unwrap();
+    let voice = std::env::var_os("SC_PIPER_VOICE").unwrap();
+    let mut paths = Vec::new();
+    for (name, lines) in items {
+        let path = dir.join(format!("{name}.wav"));
+        let mut text = String::from("I am going to play a round now.\n");
+        for l in *lines {
+            text.push_str(l);
+            text.push('\n');
+        }
+        let mut child = Command::new(&piper)
+            .arg("-m")
+            .arg(&voice)
+            .arg("-f")
+            .arg(&path)
+            .args(["--sentence-silence", "1.0"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        use std::io::Write;
+        child.stdin.take()?.write_all(text.as_bytes()).ok()?;
+        if !child.wait().ok()?.success() || !path.exists() {
+            eprintln!("skipped: piper could not speak {name}");
+            return None;
+        }
+        paths.push(path);
     }
     Some(paths)
 }

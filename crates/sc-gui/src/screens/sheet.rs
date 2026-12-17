@@ -474,9 +474,7 @@ fn details(app: &mut ScApp, ctx: &egui::Context) {
             if widgets::icon_button(ui, icon::FOLDER, "Show", "Show in folder", false).clicked() {
                 gallery::reveal(&clip.path);
             }
-            if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true)
-                .clicked()
-            {
+            if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true).clicked() {
                 delete_clip(app, &clip);
                 done = true;
             }

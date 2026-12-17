@@ -112,12 +112,12 @@ fn preferences(app: &mut App, ui: &mut egui::Ui) {
         switch(
             s,
             "Play a sound",
-            "The Windows notification sound.",
+            "Your desktop's message sound.",
             &mut prefs.notify_sound,
         );
         s.row(
             "Try it",
-            "The taskbar button flashes too. Sharing has to stay open in SimpleClip, which may be minimised.",
+            "The window asks for attention in your taskbar too. The Sharing window has to stay open, and may be minimised.",
             |ui| {
                 test = quiet_button(ui, None, "Send a test").clicked();
             },
@@ -376,11 +376,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
                 app.help.port_text = app.settings.port().to_string();
             }
         });
-        s.row("Windows Firewall", "If a friend on your network can't reach you, allow sc-share on private networks. This can need an administrator.", |ui| {
-            if quiet_button(ui, None, "Open firewall settings").clicked() {
-                if let Err(e) = std::process::Command::new("control.exe").arg("firewall.cpl").spawn() {
-                    app.note(false, format!("Couldn't open it: {e}"));
-                }
+        let port = app.settings.port();
+        s.row("Firewall", &format!("If a friend on your network can't reach you and you run a firewall (ufw, firewalld), allow TCP port {port} in it."), |ui| {
+            if quiet_button(ui, None, "Copy the port").clicked() {
+                ui.ctx().copy_text(port.to_string());
+                app.note(true, "Copied");
             }
         });
     });

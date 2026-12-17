@@ -1,17 +1,7 @@
-//! FFmpeg comes with SimpleClip and is loaded only when first used.
+//! FFmpeg comes with the system, as SimpleClip itself needs it.
 
-use windows::core::PCWSTR;
-use windows::Win32::System::LibraryLoader::LoadLibraryW;
-
-/// Asking for FFmpeg when it isn't there would end the add-on, so this is
-/// checked before anything uses it.
+/// Whether clips can be decoded. On Linux FFmpeg's libraries are linked when
+/// the add-on starts, so if it runs at all, they are there.
 pub fn present() -> bool {
-    option_env!("SC_FFMPEG_DLLS")
-        .unwrap_or_default()
-        .split(';')
-        .filter(|n| !n.is_empty())
-        .all(|name| {
-            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-            unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) }.is_ok()
-        })
+    true
 }

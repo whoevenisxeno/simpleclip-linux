@@ -460,7 +460,7 @@ fn tick(ui: &Ui, centre: egui::Pos2, on: bool) {
         ui.painter().text(
             centre,
             Align2::CENTER_CENTER,
-            "\u{E73E}",
+            theme::icon::TICK,
             FontId::new(12.0, theme::icons()),
             theme::on_accent(&p),
         );
