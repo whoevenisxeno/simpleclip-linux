@@ -2,7 +2,7 @@
   "name": "voice",
   "version": "1.3.0",
   "title": "Clip that",
-  "about": "Say \"simple clip that\", or your own phrase, and it saves a clip. Works offline: the listening happens on your computer.",
+  "about": "Say \"simple clip that\", or your own phrase, and it saves a clip. The listening happens on your computer. The speech model (40 MB) is downloaded once.",
   "exe": "sc-voice",
   "min_app": "7.4.0",
   "background": true,

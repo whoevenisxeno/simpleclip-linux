@@ -21,3 +21,6 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 pipewire = "0.10"
 libloading = "0.8"
+ureq = "2"
+sha2 = "0.10"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

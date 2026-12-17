@@ -837,7 +837,7 @@ impl Shop {
             entry(
                 "voice",
                 "Clip that",
-                "Say \u{201C}simple clip that\u{201D} and it saves a clip. Works offline: the listening happens on your computer.",
+                "Say \u{201C}simple clip that\u{201D} and it saves a clip. The listening happens on your computer. The speech model (40 MB) is downloaded once.",
                 "1.0.0",
             ),
             entry(

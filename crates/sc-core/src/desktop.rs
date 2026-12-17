@@ -86,6 +86,13 @@ impl Session {
     pub fn has_layer_shell(&self) -> bool {
         self.wayland && self.desktop != Desktop::Gnome
     }
+
+    /// Whether SimpleClip can ask which window is in front, which naming clips
+    /// after the game, the Discord status and "record only while a game is
+    /// open" all need. Only Hyprland and sway say.
+    pub fn sees_front_window(&self) -> bool {
+        matches!(self.desktop, Desktop::Hyprland | Desktop::Sway)
+    }
 }
 
 #[cfg(test)]
@@ -130,5 +137,14 @@ mod tests {
         );
         assert!(!with(&[w, ("XDG_CURRENT_DESKTOP", "GNOME")]).has_layer_shell());
         assert!(with(&[w, ("NIRI_SOCKET", "x")]).has_layer_shell());
+    }
+
+    #[test]
+    fn only_hyprland_and_sway_say_what_is_in_front() {
+        let w = ("WAYLAND_DISPLAY", "wayland-1");
+        assert!(with(&[w, ("HYPRLAND_INSTANCE_SIGNATURE", "x")]).sees_front_window());
+        assert!(with(&[w, ("SWAYSOCK", "/run/s")]).sees_front_window());
+        assert!(!with(&[w, ("XDG_CURRENT_DESKTOP", "KDE")]).sees_front_window());
+        assert!(!with(&[("DISPLAY", ":0")]).sees_front_window());
     }
 }

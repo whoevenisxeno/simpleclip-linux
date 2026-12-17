@@ -4,9 +4,23 @@ Versions: a big update raises the first number, a minor update the middle one, a
 
 ## 8.9.0
 
+SimpleClip for Linux catches up with SimpleClip for Windows 8.9.0. The Linux version was 1.0.0 (Windows 5.0.2); it now has everything Windows has, and takes its version number. The entries below 8.9.0 are the Windows releases this includes.
+
+### Added
+- Everything from Windows 5.1 to 8.9: the editor (split, speed, volume, fades, crop, rotate, text), HEVC recording, the stats, duplicate cleanup, extra library folders, up to 12 extra shortcuts, the sound timing control, the debug report, the new save card and sounds, and the rest listed below.
+- Add-ons for Linux, from Settings > Add-ons, with their own catalog and checksums: Clip that, Key overlay, Game events, Clip sharing, Meme captions and Clip roulette. Each add-on's page opens in its own window.
+- Clip that listens with Vosk on your computer. The speech engine and model (about 40 MB) are downloaded once, checked against fixed checksums, and removed with the add-on.
+- Key overlay reads keys through XInput2, so it works on X11 and in XWayland games (most Proton and Wine games) without root. Native Wayland windows don't share their keys.
+- Game events for Counter-Strike 2 and Dota 2, finding Steam in the usual places and in the Flatpak.
+- "Record only while a game is open" on Hyprland and sway.
+
 ### Changed
 - Pausing buffering turns clipping off. What was held is dropped, and the save keys, the tray and the app cannot save until you resume.
 - A new orange pause icon: on a "Buffering paused" card, shown when you pause and when you try to clip while paused, and in the tray while paused.
+
+### Not on Linux
+- Game events for Rainbow Six Siege and League of Legends, which read the screen through Windows APIs.
+- Keeping the picture on the graphics card from capture to encoder. It is copied once through memory.
 
 ## 8.8.0
 

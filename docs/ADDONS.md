@@ -1,8 +1,8 @@
 # Making a SimpleClip add-on
 
-An add-on is a folder with a `manifest.json` and a Windows program. It can be
-written in any language that builds an `.exe`. SimpleClip does not need to
-change or be released again for a new add-on.
+An add-on is a folder with a `manifest.json` and a Linux program. It can be
+written in any language that builds a program (or a script with a `#!` line).
+SimpleClip does not need to change or be released again for a new add-on.
 
 Start by copying [`addons/hello`](../addons/hello).
 
@@ -18,7 +18,7 @@ Start by copying [`addons/hello`](../addons/hello).
   "version": "1.0.0",
   "title": "Hello",
   "about": "One line shown in Settings > Add-ons.",
-  "exe": "sc-hello.exe",
+  "exe": "sc-hello",
   "min_app": "7.7.0",
   "background": false,
   "buttons": [{ "id": "greet", "label": "Say hello", "place": "clip", "icon": "text" }],
@@ -26,7 +26,7 @@ Start by copying [`addons/hello`](../addons/hello).
 }
 ```
 
-`name` is 1 to 32 of `a-z 0-9 -`. `exe` is a bare file name. Fields and setting
+`name` is 1 to 32 of `a-z 0-9 -`. `exe` is a bare file name, and the file must be executable. Fields and setting
 kinds that an app does not know are ignored, so a newer add-on still loads in an
 older app. Set `min_app` when you really need something newer.
 
@@ -81,11 +81,10 @@ Set for every button and page (7.7.0 and later):
 |---|---|
 | `SC_ADDON_API` | `2` |
 | `SC_APP_VERSION` | such as `7.7.0` |
-| `SC_CLIPS` | the clip folders, separated by `;` |
+| `SC_CLIPS` | the clip folders, separated by `:` |
 | `SC_THEME` | JSON colours as `#rrggbb`: `dark` (true or false), `bg`, `sidebar`, `card`, `card_hi`, `line`, `text`, `text_2`, `text_3`, `accent`, `green`, `red`, `orange` |
 
-SimpleClip's own folder is added to `PATH`, so `sc.exe` and the FFmpeg DLLs are
-available.
+SimpleClip's own folder is added to `PATH`, so `sc` is available.
 
 ## What you can ask SimpleClip to do
 
@@ -96,7 +95,7 @@ never read.
 | Request | Does |
 |---|---|
 | `{"do":"toast","text":"Done","warn":false}` | shows a message |
-| `{"do":"play","path":"C:\\...\\clip.mp4"}` | plays a clip or screenshot |
+| `{"do":"play","path":"/home/.../clip.mp4"}` | plays a clip or screenshot |
 | `{"do":"rescan"}` | looks for new clips |
 | `{"do":"edit","path":"..."}` | opens a clip in the editor |
 | `{"do":"details","path":"..."}` | opens a clip's details |
@@ -114,40 +113,42 @@ least every 8 seconds or it disappears. The badge shows the first 8 characters.
 
 ### Other things you can use
 
-- **The service:** `sc.exe save`, `sc.exe screenshot`, `sc.exe status` and the
-  rest, or the named pipe `simpleclip.sock` with one JSON message per line.
+- **The service:** `sc save`, `sc screenshot`, `sc status` and the rest, or
+  the socket `$XDG_RUNTIME_DIR/simpleclip/simpleclip.sock` with one JSON message per
+  line.
 - **New clips:** `saves.json` in the add-ons folder lists the latest saves.
 - **Tags on clips:** write a JSON file `{"path":"...","tag":"..."}` into the
   `clip-tags` folder beside the add-on folders.
 
 ## A page of your own
 
-Add a button with `"place": "sidebar"`. When someone opens it, SimpleClip runs:
+Add a button with `"place": "sidebar"`. It gets an entry under Clips. Wayland
+does not let one program put its window inside another's, so on Linux the page
+is your own window: when someone opens the entry, SimpleClip runs the button
+the ordinary way,
 
 ```
-<your exe> --button <id> --clips <folder>... --host <window handle>
+<your exe> --button <id> --clips <folder>...
 ```
 
-Make a window without a title bar, then make it a child of the handle you were
-given: set `WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN` and
-`WS_EX_NOPARENTNOTIFY`, then call `SetParent`. Draw whatever you like, with any
-toolkit. SimpleClip sizes and moves it.
+and your program opens its window, or brings up the one that is already open
+and exits. SimpleClip's page area says where the page is. Draw whatever you
+like, with any toolkit.
 
 Rules for a good page:
 
-- Keep running when your page is not on screen. SimpleClip moves it out of
-  sight, so connections and jobs carry on.
-- Take keyboard focus when clicked (`SetFocus`).
-- On `WM_CLOSE`, tidy up and exit within 8 seconds.
-- If the host window disappears, tidy up and exit.
+- Only one window at a time. A second run should hand over to the first (a lock
+  file or a socket in `$XDG_RUNTIME_DIR` works) and exit at once.
+- Keep running when your window is closed if you have connections or jobs
+  going, and say so in `status.json`.
+- Exit when SimpleClip's service is gone, if you started with `--parent`.
 - Use `SC_THEME` so the page matches.
 
-While your add-on has a page, its `home` button is hidden, and its other buttons
-are run with `--hosted`: hand the work to your page and don't open a window.
-SimpleClip then switches to the page. Older apps ignore `sidebar` and show your
-`home` button, so open a normal window for that.
+Your other buttons are run the ordinary way too (there is no `--hosted` on
+Linux): if a button's work belongs in your page, hand it to the open window.
+Older apps ignore `sidebar` and show your `home` button.
 
-[`addons/share`](../addons/share) is a full example (`src/app/hosted.rs`).
+[`addons/share`](../addons/share) is a full example.
 
 ## What still needs a change to SimpleClip
 
@@ -158,9 +159,9 @@ the places above, and changing how recording works.
 
 The package is a zip with `manifest.json` and the program at its top level. The
 shop lists what is in `catalog.json` on this repository's `addons` branch, and
-checks each download's SHA-256. See `packaging/addons/build.ps1` and
-`publish.ps1`, or `addons/share/package.ps1` for an add-on with its own
-workspace.
+checks each download's SHA-256. See `packaging/addons/build.py`, which builds
+and packs every add-on (the ones in this workspace and `addons/share`, which has
+its own), and `publish.py`, which puts them on the `addons` branch.
 
 To try one without publishing, unpack it into
-`%LOCALAPPDATA%\SimpleClip\data\addons\<name>\`.
+`~/.local/share/simpleclip/addons/<name>/`.

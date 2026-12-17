@@ -1,3 +1,4 @@
+mod fetch;
 mod hear;
 mod ipc;
 mod parent;
@@ -35,6 +36,8 @@ fn parse_args(args: &[String]) -> Options {
 }
 
 enum Note {
+    Fetching(u8),
+    FetchFailed,
     Ready,
     Problem(Problem),
     Heard(Heard),
@@ -49,6 +52,7 @@ fn main() {
         return;
     }
     if has("--uninstall") {
+        fetch::remove();
         return;
     }
     let options = parse_args(&args);
@@ -155,6 +159,26 @@ fn listen(file: Option<&Path>, wanted: &AtomicBool, phrase: &Shared, tx: &mpsc::
         if mic && !wanted.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_secs(1));
             continue;
+        }
+        if !vosk::ready() {
+            if let Some(dir) = fetch::engine_dir() {
+                tracing::info!("fetching the speech engine");
+                let mut last = None;
+                let got = fetch::get(&dir, &mut |p| {
+                    if last != Some(p) {
+                        last = Some(p);
+                        let _ = tx.send(Note::Fetching(p));
+                    }
+                });
+                if let Err(e) = got {
+                    tracing::warn!(error = %e, "could not fetch the speech engine");
+                    if tx.send(Note::FetchFailed).is_err() || !mic {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(60));
+                    continue;
+                }
+            }
         }
         let src = file.map(Source::File).unwrap_or(Source::Mic);
         let using = current(phrase);
@@ -282,6 +306,14 @@ fn run(dir: &Path, options: &Options) {
     loop {
         let mut done = false;
         match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Note::Fetching(p)) => {
+                mic = Ear::Fetching(p);
+                last_status = long_ago;
+            }
+            Ok(Note::FetchFailed) => {
+                mic = Ear::FetchFailed;
+                last_status = long_ago;
+            }
             Ok(Note::Ready) => {
                 mic = Ear::Listening;
                 last_status = long_ago;

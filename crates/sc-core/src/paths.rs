@@ -2,7 +2,7 @@
 //!
 //! With `SC_HOME` set, everything lives under that folder instead, so a test
 //! copy cannot touch the real settings, library or clips. A test copy also
-//! leaves the "start with Windows" entry alone (see `sandboxed`).
+//! leaves the "start when you log in" entry alone (see `sandboxed`).
 
 use std::path::PathBuf;
 

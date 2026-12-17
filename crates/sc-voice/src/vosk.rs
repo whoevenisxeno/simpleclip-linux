@@ -86,27 +86,47 @@ fn here() -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Beside the program (a copy that ships it), else the fetched engine.
+fn engine_file(name: &str) -> Option<PathBuf> {
+    here()
+        .map(|d| d.join(name))
+        .filter(|p| p.exists())
+        .or_else(|| crate::fetch::engine_dir().map(|d| d.join(name)))
+}
+
 fn lib_path() -> PathBuf {
     if let Some(p) = std::env::var_os("SC_VOSK_LIB") {
         return p.into();
     }
-    here()
-        .map(|d| d.join("libvosk.so"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| "libvosk.so".into())
+    engine_file("libvosk.so").unwrap_or_else(|| "libvosk.so".into())
 }
 
 fn model_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SC_VOSK_MODEL") {
         return Some(p.into());
     }
-    here().map(|d| d.join("model")).filter(|p| p.is_dir())
+    engine_file("model").filter(|p| p.is_dir())
 }
 
-/// Loaded once: the model takes a moment and every listener can share it.
+/// Whether the engine is here, or has to be fetched first.
+pub fn ready() -> bool {
+    lib_path().is_file() && model_path().is_some()
+}
+
+/// Loaded once it loads: the model takes a moment and every listener can
+/// share it. A failure is not kept, so a fetched engine is picked up.
 fn model() -> Option<&'static Model> {
-    static MODEL: OnceLock<Option<Model>> = OnceLock::new();
-    MODEL.get_or_init(load).as_ref()
+    static MODEL: OnceLock<&'static Model> = OnceLock::new();
+    static TRYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(m) = MODEL.get() {
+        return Some(m);
+    }
+    let _one_at_a_time = TRYING.lock().ok()?;
+    if let Some(m) = MODEL.get() {
+        return Some(m);
+    }
+    let m: &'static Model = Box::leak(Box::new(load()?));
+    Some(MODEL.get_or_init(|| m))
 }
 
 fn load() -> Option<Model> {

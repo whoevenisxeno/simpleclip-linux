@@ -55,7 +55,7 @@ const TABS: [(Tab, &str, &str); 9] = [
     (
         Tab::Look,
         "Look",
-        "Pick a theme and an accent colour. Auto follows Windows light and dark.",
+        "Pick a theme and an accent colour. Auto follows your desktop's light and dark.",
     ),
     (
         Tab::Addons,
@@ -475,7 +475,17 @@ fn recording(app: &mut ScApp, ui: &mut Ui) {
         s.row("Show mouse cursor", None, |ui| {
             widgets::toggle(ui, &mut app.cfg.capture.show_cursor);
         });
-        if app.cfg.general.games_only {
+        let sees_games = sc_core::desktop::Session::detect().sees_front_window();
+        if sees_games {
+            s.row(
+                "Record only while a game is open",
+                Some("Rests on the desktop. Alt-tabbing out of a game keeps it going"),
+                |ui| {
+                    widgets::toggle(ui, &mut app.cfg.general.games_only);
+                },
+            );
+        }
+        if sees_games && app.cfg.general.games_only {
             s.row(
                 "A game it misses?",
                 Some("Add its program, and it counts as a game from then on"),

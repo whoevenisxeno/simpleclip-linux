@@ -211,6 +211,9 @@ pub fn save_delay(s: &Settings) -> Duration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ear {
+    /// Getting the speech engine, this share done.
+    Fetching(u8),
+    FetchFailed,
     Starting,
     Listening,
     NoMic,
@@ -246,6 +249,12 @@ pub fn status_line(
         Ear::NoSpeech => return "The speech model is missing. Reinstall the add-on".into(),
         Ear::NoMic => return "No microphone found".into(),
         Ear::Starting => return "Starting the microphone".into(),
+        Ear::Fetching(p) => {
+            return format!("Getting the speech model, once ({p}%)");
+        }
+        Ear::FetchFailed => {
+            return "Couldn't get the speech model. Trying again in a minute".into();
+        }
         Ear::Listening => {}
     }
     if let Some(l) = last {

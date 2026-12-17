@@ -83,9 +83,9 @@ or for any other damage.
 - **UPnP** lets programs on your network change your router. Many people keep
   it off for that reason. If this add-on crashes, a router rule normally expires
   within 2 hours, but some routers ignore time limits. Check your router.
-- **Windows Firewall** may prompt you. Prefer "Private networks". Don't turn
-  the firewall off. A rule it creates stays after the add-on is removed, so
-  delete it in Windows Security if you don't want it.
+- **A firewall** (ufw, firewalld) blocks the port until you allow it. Setup
+  has a "Copy the port" button. Allow only that port, and remove the rule when
+  you stop sharing. Don't turn the firewall off.
 - Behind carrier-grade NAT (CGNAT), friends on the internet cannot reach you.
 
 ## Cloudflare quick tunnels
@@ -101,7 +101,8 @@ or for any other damage.
 - `cloudflared` is Cloudflare's program, not ours. It is downloaded once from
   its official GitHub release over HTTPS and checked against the SHA-256 that
   GitHub publishes, or a copy already on your PATH is used. It runs as you. It
-  is ended when sharing is turned off, and by Windows if the app crashes.
+  is ended when sharing is turned off, and the next start ends one left over
+  if the app crashed.
 - Quick tunnels are offered by Cloudflare for testing, with no uptime promise.
 
 ## Vault
@@ -113,8 +114,8 @@ or for any other damage.
 - The owner's log records who connected, from which address, and what they did.
   Tell your members, and follow privacy law where you live.
 - **A vault key is a password.** It contains the address and a secret token.
-  The server stores only a hash of the token. The app stores the token encrypted
-  with Windows DPAPI.
+  The server stores only a hash of the token. On Linux the app stores the token
+  in a file only your user can read (mode 0600). It is not encrypted.
 - **Plain HTTP is unencrypted.** The app allows it only for private network
   addresses (including the range VPNs such as Tailscale use). On an untrusted
   Wi-Fi, a private address is **not** safe: others can read your key and clips.
@@ -171,11 +172,11 @@ signed yet.
 
 ## What is stored on your PC
 
-In `%LOCALAPPDATA%\SimpleClip\data\share-data`: your sharing name, your sharing
-key and vault token (encrypted for your Windows account), the friends you have
+In `~/.local/share/simpleclip/share-data` (readable only by you): your sharing
+name, your sharing key and vault token (not encrypted), the friends you have
 connected with and their last known addresses, your always-allowed and blocked
 friends, and settings. No account, no analytics, no telemetry.
-Malware or another person using your Windows account can still use these.
+Malware or another person using your Linux account can read and use these.
 
 ## Removing it
 
@@ -184,8 +185,8 @@ Malware or another person using your Windows account can still use these.
 
 This deletes the add-on and the folder above, and tries to remove any router
 rule it left. Clips you received stay in your clips folder. SimpleClip itself
-is not changed by installing or removing the add-on. Also delete the Windows
-Firewall rule if one was made. For a server, see [vault/README.md](vault/README.md).
+is not changed by installing or removing the add-on. Also delete the firewall rule
+if you made one. For a server, see [vault/README.md](vault/README.md).
 
 ## If something goes wrong
 

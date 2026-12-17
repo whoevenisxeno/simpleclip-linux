@@ -40,12 +40,18 @@ pub fn spawn(daemon: crate::state::Daemon) {
 
 fn run(daemon: crate::state::Daemon) {
     let mut watch = Watch::default();
+    // Without a way to see the front window no game would ever be found, and
+    // nothing would be recorded. Record all the time instead.
+    let sees = sc_core::desktop::Session::detect().sees_front_window();
+    if !sees {
+        tracing::info!("this desktop doesn't say what is in front; games-only is ignored");
+    }
     loop {
         let (only, extra) = {
             let cfg = daemon.config.read().unwrap();
             (cfg.general.games_only, cfg.general.extra_games.clone())
         };
-        if only {
+        if only && sees {
             let front = crate::lin::foreground().and_then(|fg| {
                 let pid = fg.pid?;
                 Some((pid, crate::games::game_of(&fg, &extra)))
