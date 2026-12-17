@@ -1,0 +1,64 @@
+{
+  "addons": [
+    {
+      "id": "events",
+      "title": "Game events",
+      "about": "Saves a clip by itself on a multi-kill in Counter-Strike 2 or Dota 2.",
+      "version": "1.0.1",
+      "min_app": "7.0.0",
+      "url": "https://raw.githubusercontent.com/whoevenisxeno/simpleclip-linux/addons/packages/events-1.0.1.zip",
+      "size": 729222,
+      "sha256": "567ea3937ea28ce8cade9e5eeceac14d5e8b3a478ca2f8cd953a2fc131b970a0"
+    },
+    {
+      "id": "keys",
+      "title": "Key overlay",
+      "about": "Adds the keys and mouse buttons you press to your clips, right after each one is saved. Nothing shows on your screen unless you want it to.",
+      "version": "2.0.0",
+      "min_app": "7.3.0",
+      "url": "https://raw.githubusercontent.com/whoevenisxeno/simpleclip-linux/addons/packages/keys-2.0.0.zip",
+      "size": 987549,
+      "sha256": "8918b463d1fa8a766d10474bff6b8c4aca1489c248f515835b2e5303b624e422"
+    },
+    {
+      "id": "meme",
+      "title": "Meme captions",
+      "about": "Adds big top and bottom text to a copy of a clip, like a classic meme.",
+      "version": "1.0.0",
+      "min_app": "7.2.0",
+      "url": "https://raw.githubusercontent.com/whoevenisxeno/simpleclip-linux/addons/packages/meme-1.0.0.zip",
+      "size": 531452,
+      "sha256": "482c55a748491558972050e903d1121b25862f9e326d725b342845ae5d382aec"
+    },
+    {
+      "id": "roulette",
+      "title": "Clip roulette",
+      "about": "A big button in Clips that picks a random old clip, scrolls to it and makes it glow. Nostalgia or trauma.",
+      "version": "1.3.0",
+      "min_app": "7.4.0",
+      "url": "https://raw.githubusercontent.com/whoevenisxeno/simpleclip-linux/addons/packages/roulette-1.3.0.zip",
+      "size": 290805,
+      "sha256": "2ed2bdb9e64287f22b63b9000c1bde06ba79741f0a93c8587ae35ce7f2152920"
+    },
+    {
+      "id": "share",
+      "title": "Clip sharing",
+      "about": "Send clips straight to a friend, peer to peer, or to a private vault server. Nothing opens until you say so.",
+      "version": "2.11.0",
+      "min_app": "7.4.0",
+      "url": "https://raw.githubusercontent.com/whoevenisxeno/simpleclip-linux/addons/packages/share-2.11.0.zip",
+      "size": 7313863,
+      "sha256": "f8530a702451d1dea97ba0a6a086092a1851fc877984e2297e892708cfee379b"
+    },
+    {
+      "id": "voice",
+      "title": "Clip that",
+      "about": "Say \"simple clip that\", or your own phrase, and it saves a clip. The listening happens on your computer. The speech model (40 MB) is downloaded once.",
+      "version": "1.3.0",
+      "min_app": "7.4.0",
+      "url": "https://raw.githubusercontent.com/whoevenisxeno/simpleclip-linux/addons/packages/voice-1.3.0.zip",
+      "size": 1733634,
+      "sha256": "08504a226087b2d67cef4c5c7d4f9917e0b3a28d1e5b116a63efe4753d64cf7e"
+    }
+  ]
+}
