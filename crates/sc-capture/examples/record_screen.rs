@@ -1,18 +1,28 @@
-//! Full Phase 1 video pipeline on real screen content: portal+PipeWire capture
-//! -> BGRA->NV12 -> VA-API H.264 -> MP4. Pops the screen-share dialog.
-//!   cargo run -p sc-capture --example record_screen -- /tmp/screen.mp4 5
-//! (second arg = seconds to record). Verify with: ffprobe /tmp/screen.mp4
+//! The recording path on the real screen: portal + PipeWire capture, the
+//! VA-API (or other) encoder, an MP4. Reports how much CPU it took.
+//!   cargo run --release -p sc-capture --example record_screen -- /tmp/screen.mp4 10
+//! With `SC_DMABUF=1` the picture stays on the graphics card (DMA-BUF), as the
+//! recorder does when it can. Uses the saved screen-share choice if there is
+//! one, otherwise pops the share dialog.
+
+use sc_core::encode::{Codec, Wanted};
+use std::time::{Duration, Instant};
+
+fn cpu_secs() -> f64 {
+    let mut r: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut r) };
+    let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+    t(r.ru_utime) + t(r.ru_stime)
+}
 
 fn main() {
-    use std::time::{Duration, Instant};
-
     let mut args = std::env::args().skip(1);
     let path = args.next().unwrap_or_else(|| "/tmp/sc-screen.mp4".into());
     let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(5);
+    let dmabuf = std::env::var_os("SC_DMABUF").is_some();
 
-    let (tx, rx) = crossbeam_channel::bounded(120);
-    let cap = sc_capture::start(
-        tx,
+    let (tx, rx) = crossbeam_channel::bounded(4);
+    let mut cap = sc_capture::start_idle(
         None,
         &sc_capture::Options {
             monitor_id: String::new(),
@@ -23,32 +33,64 @@ fn main() {
             audio_device: String::new(),
             mic_enabled: false,
             mic_device: String::new(),
+            dmabuf,
         },
     )
     .expect("start capture");
+    cap.feed_memory(tx).expect("pacer");
     let (w, h) = (cap.width, cap.height);
-    println!("capturing {w}x{h} for {secs}s -> {path}");
-
+    let want = Wanted {
+        codec: Codec::H264,
+        width: w,
+        height: h,
+        fps: 60,
+        bitrate_kbps: 8000,
+        gop_frames: 120,
+    };
+    let mut enc = sc_ffmpeg::Encoder::in_memory(want, false).expect("encoder");
+    let mut mux =
+        sc_ffmpeg::Mp4Muxer::from_params(path.as_ref(), &enc.codec_params().unwrap()).unwrap();
     let mut conv = sc_ffmpeg::Bgra2Nv12::new(w, h).expect("converter");
-    let mut rec = sc_ffmpeg::Recorder::new(std::path::Path::new(&path), w, h, 60, 20_000, 120)
-        .expect("recorder");
+    println!(
+        "capturing {w}x{h} for {secs}s with {} -> {path}",
+        enc.name()
+    );
 
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    let mut n = 0u32;
+    let (start, cpu0) = (Instant::now(), cpu_secs());
+    let deadline = start + Duration::from_secs(secs);
+    let (mut gpu, mut mem) = (0u32, 0u32);
     while Instant::now() < deadline {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(frame) => {
+        let Ok(frame) = rx.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        let ts = frame.timestamp.as_nanos();
+        let packets = match &frame.dma {
+            Some(d) => {
+                gpu += 1;
+                enc.push_dmabuf(d, ts).expect("encode from the card")
+            }
+            None => {
+                mem += 1;
                 let nv12 = conv
                     .convert(&frame.data, frame.stride as usize)
                     .expect("convert");
-                rec.push_nv12(&nv12, frame.timestamp.as_nanos())
-                    .expect("encode");
-                n += 1;
+                enc.push_nv12(&nv12, ts).expect("encode")
             }
-            Err(_) => continue,
+        };
+        for p in packets {
+            mux.write(&p).unwrap();
         }
     }
+    let (wall, cpu) = (start.elapsed().as_secs_f64(), cpu_secs() - cpu0);
     drop(cap);
-    rec.finish().expect("finish");
-    println!("recorded {n} frames to {path}");
+    for p in enc.flush().unwrap() {
+        mux.write(&p).unwrap();
+    }
+    mux.finish().unwrap();
+    println!(
+        "{} frames from the card, {} from memory; CPU {:.1}% of one core",
+        gpu,
+        mem,
+        cpu / wall * 100.0
+    );
 }

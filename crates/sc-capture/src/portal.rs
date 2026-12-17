@@ -38,6 +38,7 @@ pub async fn run(
     ready: crossbeam_channel::Sender<()>,
     stop: pipewire::channel::Receiver<()>,
     show_cursor: bool,
+    offer_dmabuf: bool,
 ) -> Result<()> {
     let perr = |e: ashpd::Error| Error::Portal(e.to_string());
     let proxy = Screencast::new().await.map_err(perr)?;
@@ -86,5 +87,5 @@ pub async fn run(
         .map_err(perr)?;
     tracing::info!(node_id, "portal ScreenCast started");
 
-    stream::run(fd, node_id, slot, ready, stop)
+    stream::run(fd, node_id, slot, ready, stop, offer_dmabuf)
 }

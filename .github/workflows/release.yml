@@ -16,7 +16,7 @@ jobs:
           pacman -Syu --noconfirm --needed base-devel git rust clang pkgconf ffmpeg libpipewire alsa-lib libva libxkbcommon wayland libglvnd github-cli
       - uses: actions/checkout@v4
       - name: Build
-        run: cargo build --release --workspace
+        run: cargo build --release -p scd -p sc -p sc-gui
       - name: Package
         run: |
           ver="${GITHUB_REF_NAME#v}"

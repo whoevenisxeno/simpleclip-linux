@@ -2,7 +2,13 @@ use crate::{Error, Result};
 use ffmpeg_next::ffi;
 use std::ptr;
 
+/// A VA-API device. Made from a DRM render node where possible, so DMA-BUFs
+/// from the compositor can be brought onto it (FFmpeg only derives a DRM
+/// device back from a VA-API one that came from DRM).
 pub fn create_vaapi_device() -> Result<*mut ffi::AVBufferRef> {
+    if let Some(dev) = from_render_node() {
+        return Ok(dev);
+    }
     unsafe {
         let mut dev: *mut ffi::AVBufferRef = ptr::null_mut();
         let rc = ffi::av_hwdevice_ctx_create(
@@ -20,6 +26,55 @@ pub fn create_vaapi_device() -> Result<*mut ffi::AVBufferRef> {
         }
         Ok(dev)
     }
+}
+
+fn render_nodes() -> Vec<std::path::PathBuf> {
+    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("renderD"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    nodes.sort();
+    nodes
+}
+
+fn from_render_node() -> Option<*mut ffi::AVBufferRef> {
+    for node in render_nodes() {
+        let path = std::ffi::CString::new(node.to_str()?).ok()?;
+        unsafe {
+            let mut drm: *mut ffi::AVBufferRef = ptr::null_mut();
+            if ffi::av_hwdevice_ctx_create(
+                &mut drm,
+                ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_DRM,
+                path.as_ptr(),
+                ptr::null_mut(),
+                0,
+            ) < 0
+            {
+                continue;
+            }
+            let mut va: *mut ffi::AVBufferRef = ptr::null_mut();
+            let rc = ffi::av_hwdevice_ctx_create_derived(
+                &mut va,
+                ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+                drm,
+                0,
+            );
+            // The VA-API device keeps its own reference to the DRM one.
+            ffi::av_buffer_unref(&mut drm);
+            if rc >= 0 && !va.is_null() {
+                return Some(va);
+            }
+        }
+    }
+    None
 }
 
 pub fn create_hw_frames_ctx(

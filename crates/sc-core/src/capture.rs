@@ -85,7 +85,28 @@ pub struct VideoFrame {
     pub stride: u32,
     pub format: PixelFormat,
     pub timestamp: Timestamp,
+    /// The pixels in memory. Empty when the picture is on the graphics card
+    /// (`dma`).
     pub data: FrameBuf,
+    pub dma: Option<std::sync::Arc<DmaFrame>>,
+}
+
+/// A picture that stays on the graphics card: a DMA-BUF from the compositor,
+/// one plane of packed 32-bit pixels.
+#[derive(Debug)]
+pub struct DmaFrame {
+    /// Our own copy of the buffer's file descriptor, so it outlives the
+    /// compositor handing the buffer back.
+    pub fd: std::os::fd::OwnedFd,
+    /// DRM fourcc, such as `XR24` for XRGB8888.
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub offset: u32,
+    pub stride: u32,
+    /// Bytes in the whole buffer object.
+    pub size: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

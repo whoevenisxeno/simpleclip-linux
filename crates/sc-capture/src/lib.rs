@@ -19,11 +19,14 @@ mod portal;
 mod stream;
 mod x11;
 
+pub use dma::read as read_dma;
+mod dma;
+
 pub use monitors::{list_audio_devices, list_monitors};
 pub use portal::forget_token as forget_screen;
 
 use sc_core::audio::{AudioBuffer, AudioRole};
-use sc_core::capture::{FramePool, PixelFormat, VideoFrame};
+use sc_core::capture::{DmaFrame, FramePool, PixelFormat, VideoFrame};
 use sc_core::time::Timestamp;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +63,9 @@ pub struct Options {
     pub audio_device: String,
     pub mic_enabled: bool,
     pub mic_device: String,
+    /// Ask the compositor for DMA-BUFs, which stay on the graphics card. Only
+    /// worth it when the encoder can read them (VA-API).
+    pub dmabuf: bool,
 }
 
 /// Where the video comes from.
@@ -105,6 +111,8 @@ pub(crate) struct Slot {
     pub stride: u32,
     pub has_frame: bool,
     pub serial: u64,
+    /// Set instead of `data` when the picture is a DMA-BUF.
+    pub dma: Option<Arc<DmaFrame>>,
 }
 
 /// A running capture. Dropping it stops video and audio and joins the threads.
@@ -144,13 +152,25 @@ impl CaptureHandle {
             return None;
         }
         let (width, height) = (s.width & !1, s.height & !1);
+        let (data, stride) = match &s.dma {
+            Some(d) => {
+                let d = d.clone();
+                drop(s);
+                (dma::read(&d)?, d.width * 4)
+            }
+            None => (
+                s.data.get(..(s.stride * height) as usize)?.to_vec(),
+                s.stride,
+            ),
+        };
         Some(VideoFrame {
             width,
             height,
-            stride: s.stride,
+            stride,
             format: PixelFormat::Bgra8,
             timestamp: Timestamp::from_nanos(0),
-            data: s.data.get(..(s.stride * height) as usize)?.to_vec().into(),
+            data: data.into(),
+            dma: None,
         })
     }
 }
@@ -202,13 +222,17 @@ pub fn start_idle(
     let (video_stop, video_thread) = match backend {
         Backend::Portal => {
             let (stop_tx, stop_rx) = pipewire::channel::channel::<()>();
-            let (slot, show_cursor) = (slot.clone(), opts.show_cursor);
+            let (slot, show_cursor, offer_dmabuf) = (slot.clone(), opts.show_cursor, opts.dmabuf);
             let t = std::thread::Builder::new()
                 .name("sc-capture-video".into())
                 .spawn(move || {
-                    if let Err(e) =
-                        pollster::block_on(portal::run(slot, ready_tx, stop_rx, show_cursor))
-                    {
+                    if let Err(e) = pollster::block_on(portal::run(
+                        slot,
+                        ready_tx,
+                        stop_rx,
+                        show_cursor,
+                        offer_dmabuf,
+                    )) {
                         tracing::error!(error = %e, "video capture ended with error");
                     }
                 })
@@ -394,16 +418,30 @@ fn pace_memory(
         }
         let frame = {
             let s = slot.lock().unwrap();
-            let Some(data) = s.data.get(..(s.stride * height) as usize) else {
-                return;
-            };
-            VideoFrame {
-                width,
-                height,
-                stride: s.stride,
-                format: PixelFormat::Bgra8,
-                timestamp: Timestamp::from_nanos(epoch.elapsed().as_nanos() as i64),
-                data: pool.copy_of(data),
+            let timestamp = Timestamp::from_nanos(epoch.elapsed().as_nanos() as i64);
+            if let Some(dma) = &s.dma {
+                VideoFrame {
+                    width,
+                    height,
+                    stride: dma.stride,
+                    format: PixelFormat::Bgra8,
+                    timestamp,
+                    data: Vec::new().into(),
+                    dma: Some(dma.clone()),
+                }
+            } else {
+                let Some(data) = s.data.get(..(s.stride * height) as usize) else {
+                    return;
+                };
+                VideoFrame {
+                    width,
+                    height,
+                    stride: s.stride,
+                    format: PixelFormat::Bgra8,
+                    timestamp,
+                    data: pool.copy_of(data),
+                    dma: None,
+                }
             }
         };
         match tx.try_send(frame) {

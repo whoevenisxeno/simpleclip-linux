@@ -99,6 +99,9 @@ fn main() -> eframe::Result<()> {
         .with_icon(window_icon(window_colors(&general)));
     let options = eframe::NativeOptions {
         viewport,
+        // See `app::pace`: a vsynced swap can block for good on a hidden
+        // workspace.
+        vsync: false,
         ..Default::default()
     };
     eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(ScApp::new(cc)))))

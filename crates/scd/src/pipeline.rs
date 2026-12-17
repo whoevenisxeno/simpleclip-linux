@@ -101,6 +101,14 @@ impl AudioMode {
 
 const AUDIO_KBPS: u32 = 160;
 
+/// A picture on its way to the encoder.
+enum Picture {
+    Nv12(sc_core::capture::FrameBuf),
+    Bgra(sc_core::capture::FrameBuf, usize),
+    /// Still on the graphics card.
+    Dma(Arc<sc_core::capture::DmaFrame>),
+}
+
 fn output_size(w: u32, h: u32, max_h: Option<u32>) -> (u32, u32) {
     match max_h {
         Some(m) if m < h => {
@@ -189,6 +197,10 @@ impl Pipeline {
             audio_device: cfg.audio.desktop_device.clone(),
             mic_enabled: cfg.audio.mic_enabled,
             mic_device: cfg.audio.mic_device.clone().unwrap_or_default(),
+            // Pictures that never leave the graphics card, when the encoder
+            // can take them.
+            dmabuf: sc_capture::Backend::detect() == sc_capture::Backend::Portal
+                && Encoder::dmabuf_works(cfg.encode.codec),
         };
         let cap = sc_capture::start(vtx.clone(), audio_tx, &opts).context("starting capture")?;
         let (src_w, src_h) = (cap.width, cap.height);
@@ -250,8 +262,11 @@ impl Pipeline {
                 Some(Bgra2Nv12::new_scaled(src_w, src_h, width, height).context("converter")?)
             };
             let vgate = gate.clone();
-            let (ntx, nrx) =
-                crossbeam_channel::bounded::<(sc_core::capture::FrameBuf, i64, usize)>(2);
+            // Cleared if the card path fails, and then pictures are read into
+            // memory instead.
+            let dma_ok = Arc::new(AtomicBool::new(venc.takes_dmabuf()));
+            let (conv_dma_ok, enc_dma_ok) = (dma_ok.clone(), dma_ok);
+            let (ntx, nrx) = crossbeam_channel::bounded::<(Picture, i64)>(2);
             let convert = std::thread::Builder::new()
                 .name("sc-vconv".into())
                 .spawn(move || {
@@ -260,17 +275,30 @@ impl Pipeline {
                             continue;
                         }
                         let ts = frame.timestamp.as_nanos();
+                        let (data, stride) = match frame.dma {
+                            Some(d) if conv_dma_ok.load(Ordering::Relaxed) => {
+                                if ntx.send((Picture::Dma(d), ts)).is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                            Some(d) => match sc_capture::read_dma(&d) {
+                                Some(px) => (px.into(), d.width as usize * 4),
+                                None => continue,
+                            },
+                            None => (frame.data, frame.stride as usize),
+                        };
                         let item = match conv.as_mut() {
-                            Some(c) => match c.convert(&frame.data, frame.stride as usize) {
-                                Ok(nv12) => (nv12.into(), ts, 0),
+                            Some(c) => match c.convert(&data, stride) {
+                                Ok(nv12) => Picture::Nv12(nv12.into()),
                                 Err(e) => {
                                     tracing::debug!(error = %e, "frame convert failed");
                                     continue;
                                 }
                             },
-                            None => (frame.data, ts, frame.stride as usize),
+                            None => Picture::Bgra(data, stride),
                         };
-                        if ntx.send(item).is_err() {
+                        if ntx.send((item, ts)).is_err() {
                             break;
                         }
                     }
@@ -280,12 +308,22 @@ impl Pipeline {
             let encode = std::thread::Builder::new()
                 .name("sc-venc".into())
                 .spawn(move || {
-                    for (pixels, ts, stride) in nrx.iter() {
+                    for (picture, ts) in nrx.iter() {
                         let t = std::time::Instant::now();
-                        let pushed = if stride == 0 {
-                            venc.push_nv12(&pixels, ts)
-                        } else {
-                            venc.push_bgra(&pixels, stride, ts)
+                        let pushed = match &picture {
+                            Picture::Nv12(px) => venc.push_nv12(px, ts),
+                            Picture::Bgra(px, stride) => venc.push_bgra(px, *stride, ts),
+                            Picture::Dma(d) => match venc.push_dmabuf(d, ts) {
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "recording from the graphics card failed; reading frames into memory instead"
+                                    );
+                                    enc_dma_ok.store(false, Ordering::Relaxed);
+                                    continue;
+                                }
+                                ok => ok,
+                            },
                         };
                         keep.take(pushed, t);
                     }

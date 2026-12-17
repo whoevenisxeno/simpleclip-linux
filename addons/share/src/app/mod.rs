@@ -759,6 +759,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        pace(ctx);
         if self.shots.is_none() {
             self.poll_events(ctx);
             self.poll_hosting(ctx);
@@ -861,6 +862,8 @@ pub fn run(parent: Option<isize>) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport,
         persist_window: false,
+        // See `pace`: a vsynced swap can block for good on a hidden workspace.
+        vsync: false,
         ..Default::default()
     };
     eframe::run_native(
@@ -872,4 +875,27 @@ pub fn run(parent: Option<isize>) -> Result<(), String> {
         }),
     )
     .map_err(|e| e.to_string())
+}
+
+/// Frames are paced here instead of by vsync: compositors stop telling a
+/// window on a hidden workspace when to draw, and a vsynced swap then waits
+/// forever, so the window stops answering. Unfocused windows draw at most 30
+/// times a second.
+fn pace(ctx: &egui::Context) {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let focused = ctx.input(|i| i.focused);
+    let gap = Duration::from_micros(if focused { 6_900 } else { 33_333 });
+    LAST.with(|last| {
+        if let Some(at) = last.get() {
+            let since = at.elapsed();
+            if since < gap {
+                std::thread::sleep(gap - since);
+            }
+        }
+        last.set(Some(Instant::now()));
+    });
 }

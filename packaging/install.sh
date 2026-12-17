@@ -14,7 +14,7 @@ SHARE="$DATA/simpleclip"
 
 if [[ "${1:-}" != "--no-build" ]]; then
     echo "==> Building release binaries"
-    cargo build --release --manifest-path "$ROOT/Cargo.toml"
+    cargo build --release --manifest-path "$ROOT/Cargo.toml" -p scd -p sc -p sc-gui
 fi
 
 # Stop a running daemon first so the binary can be replaced.

@@ -25,7 +25,7 @@ notify = "8"
 toml = "0.8"
 directories = "6"
 crossbeam-channel = "0.5"
-ffmpeg-next = { version = "9.0", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
+ffmpeg-next = { version = "9.0", default-features = false, features = ["codec", "filter", "format", "software-resampling", "software-scaling"] }
 
 [profile.release]
 lto = "thin"

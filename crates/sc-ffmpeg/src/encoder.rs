@@ -20,6 +20,7 @@ pub struct Encoder {
     key_every_us: i64,
     last_key_us: Option<i64>,
     bgra: bool,
+    import: Option<crate::dmabuf::Importer>,
 }
 
 unsafe impl Send for Encoder {}
@@ -91,6 +92,7 @@ impl Encoder {
             key_every_us: key_every_us(want.gop_frames, want.fps),
             last_key_us: None,
             bgra,
+            import: None,
         }
     }
 
@@ -116,6 +118,89 @@ impl Encoder {
 
     pub fn takes_bgra(&self) -> bool {
         self.bgra
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device(&self) -> *mut ffi::AVBufferRef {
+        self.device
+    }
+
+    /// Whether DMA-BUF pictures can go straight to this encoder.
+    pub fn takes_dmabuf(&self) -> bool {
+        self.kind == EncoderKind::Vaapi && !self.device.is_null()
+    }
+
+    /// Whether this machine records from DMA-BUFs: a VA-API encoder opens and
+    /// the video processor can be set up. Asked before capture starts, so the
+    /// compositor is only offered DMA-BUFs when they will be used.
+    pub fn dmabuf_works(codec: Codec) -> bool {
+        if std::env::var_os("SC_NO_DMABUF").is_some() {
+            return false;
+        }
+        let want = Wanted {
+            codec,
+            width: 256,
+            height: 144,
+            fps: 30,
+            bitrate_kbps: 1000,
+            gop_frames: 60,
+        };
+        let Ok(enc) = Self::in_memory(want, false) else {
+            return false;
+        };
+        if !enc.takes_dmabuf() {
+            return false;
+        }
+        let xr24 = u32::from_le_bytes(*b"XR24");
+        match crate::dmabuf::Importer::new(enc.device, xr24, 256, 144, 256, 144) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::info!(error = %e, "DMA-BUF capture unavailable");
+                false
+            }
+        }
+    }
+
+    /// Encode a DMA-BUF picture without it leaving the graphics card.
+    pub fn push_dmabuf(
+        &mut self,
+        frame: &std::sync::Arc<sc_core::capture::DmaFrame>,
+        pts_nanos: i64,
+    ) -> Result<Vec<EncodedPacket>> {
+        if !self.takes_dmabuf() {
+            return Err(Error::Ffmpeg("this encoder can't take DMA-BUFs".into()));
+        }
+        let base = *self.base_ns.get_or_insert(pts_nanos);
+        let pts = (pts_nanos - base) / (1_000_000_000 / TIMEBASE_HZ);
+        let key = (frame.fourcc, frame.width, frame.height);
+        if self.import.as_ref().is_none_or(|i| i.key != key) {
+            self.import = None;
+            self.import = Some(crate::dmabuf::Importer::new(
+                self.device,
+                frame.fourcc,
+                frame.width,
+                frame.height,
+                self.width as u32,
+                self.height as u32,
+            )?);
+        }
+        let import = self.import.as_mut().unwrap();
+        let mut hw = import.convert(frame, pts)?;
+        unsafe {
+            if self.key_due(pts) {
+                (*hw).pict_type = ffi::AVPictureType::AV_PICTURE_TYPE_I;
+            }
+            (*hw).pts = pts;
+            let rc = ffi::avcodec_send_frame(self.ctx, hw);
+            ffi::av_frame_free(&mut hw);
+            if rc < 0 {
+                return Err(Error::Av {
+                    code: rc,
+                    ctx: "avcodec_send_frame",
+                });
+            }
+            self.drain()
+        }
     }
 }
 
@@ -365,6 +450,9 @@ impl Encoder {
                 ctx: "av_hwframe_transfer_data",
             });
         }
+        if self.key_due(pts) {
+            (*hw).pict_type = ffi::AVPictureType::AV_PICTURE_TYPE_I;
+        }
         (*hw).pts = pts;
         let rc = ffi::avcodec_send_frame(self.ctx, hw);
         if rc < 0 {
@@ -424,6 +512,7 @@ impl Encoder {
     }
 
     fn cleanup(&mut self) {
+        self.import = None;
         unsafe {
             if !self.ctx.is_null() {
                 ffi::avcodec_free_context(&mut self.ctx);

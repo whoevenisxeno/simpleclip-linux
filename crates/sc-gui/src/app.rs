@@ -207,6 +207,11 @@ impl ScApp {
                 .clone()
                 .or_else(|| cfg.general.setup_complete.then(String::new));
             cfg.general.last_version = Some(env!("CARGO_PKG_VERSION").to_string());
+            // The Linux 1.x setup was a different, shorter guide: show the
+            // current one once.
+            if updated_from.as_deref().is_some_and(from_linux_1) {
+                cfg.general.setup_complete = false;
+            }
             let _ = config_io::save(&cfg);
         }
         let screen = if cfg.general.setup_complete {
@@ -319,8 +324,32 @@ impl ScApp {
     }
 }
 
+/// Frames are paced here instead of by vsync. Hyprland and other compositors
+/// stop telling a window on a hidden workspace when to draw, and a vsynced
+/// swap then waits forever: the app stops answering, and the compositor says
+/// it is not responding. Unfocused windows (hidden ones included) draw at most
+/// 30 times a second.
+fn pace(ctx: &egui::Context) {
+    use std::cell::Cell;
+    thread_local! {
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    let focused = ctx.input(|i| i.focused);
+    let gap = Duration::from_micros(if focused { 6_900 } else { 33_333 });
+    LAST.with(|last| {
+        if let Some(at) = last.get() {
+            let since = at.elapsed();
+            if since < gap {
+                std::thread::sleep(gap - since);
+            }
+        }
+        last.set(Some(Instant::now()));
+    });
+}
+
 impl eframe::App for ScApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        pace(ctx);
         if self.screen != Screen::Settings {
             widgets::set_search_query(ctx, "");
         }
@@ -914,6 +943,17 @@ fn is_picture(path: &std::path::Path) -> bool {
     })
 }
 
+/// A version from before the Linux app caught up with Windows (8.9.0). An
+/// empty one is a 1.x install that never wrote its version.
+fn from_linux_1(version: &str) -> bool {
+    version.is_empty()
+        || version
+            .split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
+            .is_some_and(|m| m < 8)
+}
+
 const SHOT_PLAN: &[(&str, bool)] = &[
     ("home", true),
     ("clips", true),
@@ -1256,6 +1296,14 @@ impl ScApp {
 #[cfg(test)]
 mod fit_tests {
     use super::*;
+
+    #[test]
+    fn coming_from_linux_1_shows_the_setup_guide_again() {
+        assert!(from_linux_1(""));
+        assert!(from_linux_1("1.0.0"));
+        assert!(!from_linux_1("8.9.0"));
+        assert!(!from_linux_1("9.0.0"));
+    }
 
     #[test]
     fn a_window_too_big_for_the_screen_is_shrunk_and_others_are_left() {

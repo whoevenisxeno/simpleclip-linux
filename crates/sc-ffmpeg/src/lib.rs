@@ -2,6 +2,7 @@ mod audio_encoder;
 pub mod caption;
 mod compress;
 mod convert;
+mod dmabuf;
 mod edit;
 mod encoder;
 mod hw;
