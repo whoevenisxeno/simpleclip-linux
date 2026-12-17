@@ -40,6 +40,18 @@ A tag `vX.Y.Z` builds `simpleclip-X.Y.Z-linux-x86_64.tar.gz` (the three programs
 container and attaches it to a GitHub release, with the changelog entry as the notes. The in-app
 updater downloads that file. It is linked against current Arch's FFmpeg.
 
+## Add-ons
+
+```
+python3 packaging/addons/build.py            # build every add-on, pack the zips, write the catalog
+python3 packaging/addons/publish.py          # merge them into the addons branch (in dist/addons-branch)
+python3 packaging/addons/publish.py --push   # and push it
+```
+
+`build.py` writes `dist/addons/<id>-<version>.zip` and `dist/addons/catalog.json`. The app reads
+the catalog from this repository's `addons` branch and checks each download against its SHA-256.
+The previous package of each add-on stays on the branch.
+
 ## Planned
 
 - AUR package

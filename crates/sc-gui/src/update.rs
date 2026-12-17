@@ -1,10 +1,3 @@
-//! Checks GitHub for a newer release, shows its changelog, and installs it on
-//! request. Network access goes through `curl`, so the app needs no HTTP library
-//! of its own.
-//!
-//! The changelog shown is the release's notes, so every release must carry its
-//! `CHANGELOG.md` entry as its notes.
-
 use crate::theme::{self, pal};
 use crate::widgets;
 use egui::{Align2, Color32, FontId, RichText, Rounding, Stroke};
@@ -14,11 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The version this build is.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const PAGE: &str = "https://github.com/whoevenisxeno/simpleclip-linux/releases/latest";
 /// How often a running app looks again.
-const RECHECK: Duration = Duration::from_secs(6 * 3600);
+const RECHECK: Duration = Duration::from_secs(6 * 60);
 /// A copy this many major versions behind (4.x while 9.x is out) must update before it can be used.
 pub const FORCE_AFTER_MAJORS: u64 = 5;
 
@@ -29,8 +21,6 @@ pub enum State {
     UpToDate,
     Available(Release),
     Downloading(Release),
-    /// The update is downloaded and unpacked (the folder holding the new files); the
-    /// app should hand over to the copy step and close.
     Ready(PathBuf),
     Failed(String),
 }
@@ -39,20 +29,15 @@ pub struct Updater {
     state: Arc<Mutex<State>>,
     checked: Option<Instant>,
     started: Instant,
-    /// Whether the details window is open.
     pub open: bool,
-    /// The forced update has been started (so it is only started once).
     forced_started: bool,
-    /// The installer has been launched (so it is only launched once, however many
-    /// frames pass before the window closes).
     handed_over: bool,
-    /// Bytes of the update package downloaded so far, and its total size.
     progress: Arc<AtomicU64>,
     package_size: Arc<AtomicU64>,
-    /// The release being installed, kept for the progress view.
     installing: Option<Release>,
-    /// When the download finished (the app waits a moment so you can see it).
     ready_since: Option<Instant>,
+    manual: bool,
+    notice: Option<(String, bool)>,
 }
 
 impl Default for Updater {
@@ -68,6 +53,8 @@ impl Default for Updater {
             package_size: Arc::new(AtomicU64::new(0)),
             installing: None,
             ready_since: None,
+            manual: false,
+            notice: None,
         }
     }
 }
@@ -84,9 +71,6 @@ impl Updater {
         self.state.lock().map(|s| s.clone()).unwrap_or(State::Idle)
     }
 
-    /// Look for a newer release in the background.
-    /// The version updates are compared against. `SC_UPDATE_PRETEND_VERSION` lets a test
-    /// run pretend to be older, to try the update flow against a real release.
     fn compare_base() -> String {
         std::env::var("SC_UPDATE_PRETEND_VERSION").unwrap_or_else(|_| CURRENT.to_string())
     }
@@ -108,10 +92,45 @@ impl Updater {
         });
     }
 
-    /// Download the update in the background and unpack it; the state becomes `Ready`
-    /// when the new files are waiting in a staging folder. SimpleClip is updated in
-    /// place: the installer is never run. The size on disk is polled so the dialog
-    /// can show a progress bar.
+    pub fn check_now(&mut self, ctx: &egui::Context) {
+        match self.state() {
+            State::Downloading(_) | State::Ready(_) => self.open = true,
+            _ => {
+                self.manual = true;
+                self.check(ctx);
+            }
+        }
+    }
+
+    pub fn checking(&self) -> bool {
+        matches!(self.state(), State::Checking)
+    }
+
+    pub fn take_notice(&mut self) -> Option<(String, bool)> {
+        self.notice.take()
+    }
+
+    fn settle_manual(&mut self) {
+        if !self.manual {
+            return;
+        }
+        match self.state() {
+            State::Available(_) => {
+                self.manual = false;
+                self.open = true;
+            }
+            State::UpToDate => {
+                self.manual = false;
+                self.notice = Some((format!("SimpleClip {CURRENT} is the latest version"), true));
+            }
+            State::Failed(e) => {
+                self.manual = false;
+                self.notice = Some((format!("Couldn’t check: {e}"), false));
+            }
+            _ => {}
+        }
+    }
+
     fn download(&mut self, r: Release, ctx: &egui::Context) {
         self.progress.store(0, Ordering::Relaxed);
         self.package_size.store(0, Ordering::Relaxed);
@@ -133,12 +152,9 @@ impl Updater {
         });
     }
 
-    /// After this app has closed: stop the daemon, copy the new programs over the
-    /// old ones, then start the daemon and the app again. No installer runs, so
-    /// settings and shortcuts stay as they are.
     fn hand_over(staged: &std::path::Path, version: &str) {
         let Some(dir) = install_dir() else { return };
-        let logs = directories::ProjectDirs::from("", "", "SimpleClip")
+        let logs = sc_core::paths::dirs()
             .map(|d| d.data_local_dir().join("logs"))
             .unwrap_or_default();
         let _ = std::fs::create_dir_all(&logs);
@@ -200,7 +216,6 @@ impl Updater {
             .spawn();
     }
 
-    /// A one-line summary for the Settings page.
     pub fn status_text(&self) -> String {
         match self.state() {
             State::Idle => format!("Version {CURRENT}"),
@@ -214,7 +229,6 @@ impl Updater {
         }
     }
 
-    /// Pretend a newer release exists (for the design-review run).
     pub fn demo(&mut self) {
         let notes = "## 4.2.0\n\n### Added\n- Check for updates from inside the app\n- Play every audio track in the preview player\n\n### Fixed\n- Seek bar jumped to the wrong time when dragged\n- Picture could freeze if the sound device stalled\n";
         if let Ok(mut s) = self.state.lock() {
@@ -231,7 +245,6 @@ impl Updater {
         self.open = true;
     }
 
-    /// Per-frame work: schedule checks, draw the top-right button and the details window.
     pub fn show(&mut self, ctx: &egui::Context, auto_check: bool, wizard: bool) {
         if auto_check
             && self.started.elapsed() > Duration::from_secs(1)
@@ -239,8 +252,8 @@ impl Updater {
         {
             self.check(ctx);
         }
+        self.settle_manual();
         if let State::Ready(p) = self.state() {
-            // Show "installing" for a moment before handing over, so it never looks stuck.
             let since = *self.ready_since.get_or_insert_with(Instant::now);
             if since.elapsed() >= Duration::from_millis(1400) {
                 if !self.handed_over {
@@ -269,10 +282,8 @@ impl Updater {
             self.open = false;
             return;
         };
-        // Far behind (several major versions): the update is not optional.
         let forced =
             sc_core::update::major_gap(&r.version, &Self::compare_base()) >= FORCE_AFTER_MAJORS;
-        // Test switch: install a newer version without waiting for a click.
         if std::env::var_os("SC_UPDATE_AUTO").is_some()
             && matches!(state, State::Available(_))
             && !self.forced_started
@@ -295,7 +306,6 @@ impl Updater {
         }
         let p = pal(ctx);
 
-        // The small button, top right.
         egui::Area::new(egui::Id::new("update-pill"))
             .anchor(Align2::RIGHT_TOP, [-18.0, 14.0])
             .order(egui::Order::Foreground)
@@ -303,7 +313,7 @@ impl Updater {
                 let b = egui::Button::new(
                     RichText::new("Update available")
                         .size(12.5)
-                        .color(Color32::WHITE)
+                        .color(theme::on_accent(&p))
                         .font(FontId::new(12.5, theme::semibold())),
                 )
                 .fill(p.accent)
@@ -426,7 +436,6 @@ impl Updater {
                         install = true;
                     }
                     if forced {
-                        // No "Later": the only other way out is closing the app.
                         if !downloading && widgets::quiet_button(ui, None, "Quit").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -447,7 +456,6 @@ impl Updater {
     }
 }
 
-/// Show release notes (a little Markdown: headings and bullets).
 fn changelog(ui: &mut egui::Ui, notes: &str) {
     let p = pal(ui.ctx());
     if notes.trim().is_empty() {
@@ -487,8 +495,6 @@ fn changelog(ui: &mut egui::Ui, notes: &str) {
 }
 
 impl Updater {
-    /// Dim the whole window and swallow clicks, so nothing else can be used
-    /// while a required update is on screen.
     fn block_ui(ctx: &egui::Context) {
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("update-block"))
@@ -504,7 +510,6 @@ impl Updater {
 }
 
 impl Updater {
-    /// Pretend a download is under way (for the design-review run).
     pub fn demo_download(&mut self, version: &str) {
         let r = Release {
             version: version.into(),
@@ -526,8 +531,6 @@ impl Updater {
     }
 }
 
-/// SHA-256 of a file as lowercase hex, using `sha256sum` so the app needs no
-/// hashing library.
 fn sha256_of(path: &std::path::Path) -> Option<String> {
     let out = std::process::Command::new("sha256sum")
         .arg(path)
@@ -540,7 +543,6 @@ fn sha256_of(path: &std::path::Path) -> Option<String> {
         .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Delete packages and scripts left in the temp folder by earlier updates.
 pub fn clean_old_downloads() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
@@ -555,7 +557,6 @@ pub fn clean_old_downloads() {
     }
 }
 
-/// The folder SimpleClip is running from.
 fn install_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()?
@@ -563,15 +564,13 @@ fn install_dir() -> Option<PathBuf> {
         .map(|p| p.to_path_buf())
 }
 
-/// Where a downloaded update is unpacked before it is copied into place.
 fn update_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "SimpleClip")
+    sc_core::paths::dirs()
         .map(|d| d.data_local_dir().join("update"))
         .unwrap_or_else(|| std::env::temp_dir().join("simpleclip-update"))
 }
 
-/// Download an asset to `dest`, showing progress, and check its size and SHA-256.
-fn download_file(
+pub(crate) fn download_file(
     asset: &sc_core::update::Asset,
     dest: &std::path::Path,
     progress: &AtomicU64,
@@ -584,7 +583,6 @@ fn download_file(
                 "-fsSL",
                 "--retry",
                 "2",
-                // Give up on a stalled connection instead of waiting for ever.
                 "--max-time",
                 "900",
                 "--speed-time",
@@ -616,16 +614,16 @@ fn download_file(
         if got == 0 || (asset.size > 0 && got != asset.size) {
             return Err("the download was incomplete".to_string());
         }
-        // GitHub publishes each file's SHA-256; refuse anything that does not match.
-        if let Some(want) = asset.sha256.as_deref() {
-            match sha256_of(dest) {
-                Some(have) if have.eq_ignore_ascii_case(want) => {}
-                _ => {
-                    return Err(
-                        "the download did not match its checksum, so it was not installed"
-                            .to_string(),
-                    );
-                }
+        // No checksum means no install: the size alone proves nothing.
+        let Some(want) = asset.sha256.as_deref() else {
+            return Err("the release has no checksum, so it was not installed".to_string());
+        };
+        match sha256_of(dest) {
+            Some(have) if have.eq_ignore_ascii_case(want) => {}
+            _ => {
+                return Err(
+                    "the download did not match its checksum, so it was not installed".to_string(),
+                );
             }
         }
         progress.store(got, Ordering::Relaxed);
@@ -637,8 +635,6 @@ fn download_file(
     result
 }
 
-/// Download and check the release package and unpack it into a staging folder.
-/// Returns the folder holding the new programs.
 fn prepare_update(
     r: &Release,
     progress: &AtomicU64,
@@ -646,7 +642,6 @@ fn prepare_update(
     ctx: &egui::Context,
 ) -> Result<PathBuf, String> {
     let dir = install_dir().ok_or("couldn’t find the SimpleClip folder")?;
-    // The new programs are renamed over the old ones, so the folder must be writable.
     let probe = dir.join(".update-write-test");
     if std::fs::write(&probe, b"x").is_err() {
         return Err(
@@ -691,4 +686,81 @@ fn prepare_update(
         return Err("the update package was incomplete, so it was not installed".to_string());
     }
     Ok(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settle(u: &mut Updater) {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| u.show(ctx, false, false));
+    }
+
+    fn with_state(state: State, manual: bool) -> Updater {
+        let mut u = Updater::default();
+        *u.state.lock().unwrap() = state;
+        u.manual = manual;
+        u
+    }
+
+    fn release() -> Release {
+        Release {
+            version: "99.0.0".into(),
+            notes: String::new(),
+            package: sc_core::update::Asset {
+                url: String::new(),
+                size: 0,
+                sha256: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_quick_check_that_finds_nothing_says_so() {
+        let mut u = with_state(State::UpToDate, true);
+        settle(&mut u);
+        let (text, ok) = u.take_notice().unwrap();
+        assert!(ok);
+        assert!(text.contains("latest"), "{text}");
+        assert!(!u.manual);
+        assert!(u.take_notice().is_none());
+    }
+
+    #[test]
+    fn a_quick_check_that_fails_says_why() {
+        let mut u = with_state(State::Failed("offline".into()), true);
+        settle(&mut u);
+        let (text, ok) = u.take_notice().unwrap();
+        assert!(!ok);
+        assert!(text.contains("offline"), "{text}");
+    }
+
+    #[test]
+    fn a_quick_check_that_finds_an_update_opens_it() {
+        let mut u = with_state(State::Available(release()), true);
+        settle(&mut u);
+        assert!(u.open);
+        assert!(u.take_notice().is_none());
+        assert!(!u.manual);
+    }
+
+    #[test]
+    fn the_background_check_stays_quiet() {
+        let mut u = with_state(State::UpToDate, false);
+        settle(&mut u);
+        assert!(u.take_notice().is_none());
+        let mut u = with_state(State::Failed("offline".into()), false);
+        settle(&mut u);
+        assert!(u.take_notice().is_none());
+    }
+
+    #[test]
+    fn a_pending_check_keeps_waiting() {
+        let mut u = with_state(State::Checking, true);
+        settle(&mut u);
+        assert!(u.manual);
+        assert!(u.checking());
+        assert!(u.take_notice().is_none());
+    }
 }

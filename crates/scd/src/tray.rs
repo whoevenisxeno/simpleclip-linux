@@ -6,34 +6,59 @@ use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::{Icon, Tray};
 use sc_core::capture::CaptureState;
+use sc_core::logo;
+use sc_core::look::look;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-/// The app logo at 32x32 (assets/tray-32.rgba). While paused it is drawn in
-/// grey and slightly faded, so the state shows at a glance. Returned as the
-/// ARGB32 the tray protocol wants.
-fn tray_icon_image(active: bool) -> Icon {
-    const N: i32 = 32;
-    static LOGO: &[u8] = include_bytes!("../../../assets/tray-32.rgba");
-    let mut data = Vec::with_capacity(LOGO.len());
-    for px in LOGO.as_chunks::<4>().0 {
-        let (mut r, mut g, mut b, mut a) = (px[0], px[1], px[2], px[3]);
-        if !active {
-            let grey = (r as f32 * 0.30 + g as f32 * 0.59 + b as f32 * 0.11) as u8;
-            (r, g, b, a) = (grey, grey, grey, (a as f32 * 0.7) as u8);
-        }
-        data.extend_from_slice(&[a, r, g, b]);
-    }
+/// What the icon shows; it is redrawn only when one of these changes.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    accent: [u8; 3],
+    paused: bool,
+    waiting: bool,
+}
+
+/// The logo at 32x32, drawn on the spot so it carries the current accent:
+/// orange pause bars while paused, faded while waiting for a game. Returned as
+/// the ARGB32 the tray protocol wants.
+fn tray_icon_image(shown: Shown) -> Icon {
+    const N: u32 = 32;
+    let colors = logo::system(shown.accent);
+    let rgba = if shown.paused {
+        let glyph = logo::Glyph::Pause;
+        logo::render_glyph(N, &logo::for_glyph(glyph, colors), glyph)
+    } else if shown.waiting {
+        logo::render(N, &logo::paused(colors))
+    } else {
+        logo::render(N, &colors)
+    };
+    let data = rgba
+        .chunks(4)
+        .flat_map(|px| [px[3], px[0], px[1], px[2]])
+        .collect();
     Icon {
-        width: N,
-        height: N,
+        width: N as i32,
+        height: N as i32,
         data,
+    }
+}
+
+fn shown_now(daemon: &Daemon) -> Shown {
+    let accent = {
+        let g = &daemon.config.read().unwrap().general;
+        look(&g.theme, g.accent.as_deref(), true).accent
+    };
+    Shown {
+        accent,
+        paused: daemon.capture_state() == CaptureState::Paused,
+        waiting: daemon.waiting(),
     }
 }
 
 struct SimpleClipTray {
     daemon: Daemon,
-    paused: bool,
+    shown: Shown,
     quit: Sender<()>,
 }
 
@@ -54,12 +79,14 @@ impl Tray for SimpleClipTray {
         "SimpleClip".into()
     }
     fn icon_pixmap(&self) -> Vec<Icon> {
-        vec![tray_icon_image(!self.paused)]
+        vec![tray_icon_image(self.shown)]
     }
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: if self.paused {
+            title: if self.shown.paused {
                 "SimpleClip - paused"
+            } else if self.shown.waiting {
+                "SimpleClip - waiting for a game"
             } else {
                 "SimpleClip - buffering"
             }
@@ -102,7 +129,7 @@ impl Tray for SimpleClipTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: if self.paused {
+                label: if self.shown.paused {
                     "Resume buffering"
                 } else {
                     "Pause buffering"
@@ -151,9 +178,10 @@ impl Tray for SimpleClipTray {
 /// and this blocks forever.
 pub fn run(daemon: Daemon) {
     let (quit_tx, quit_rx) = std::sync::mpsc::channel();
+    let mut shown = shown_now(&daemon);
     let tray = SimpleClipTray {
         daemon: daemon.clone(),
-        paused: false,
+        shown,
         quit: quit_tx,
     };
     let handle = match tray.assume_sni_available(true).spawn() {
@@ -164,7 +192,7 @@ pub fn run(daemon: Daemon) {
         }
     };
     loop {
-        match quit_rx.recv_timeout(Duration::from_millis(500)) {
+        match quit_rx.recv_timeout(Duration::from_millis(250)) {
             Ok(()) => return,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             // No tray: nothing can ever send Quit, so just keep the daemon alive.
@@ -172,10 +200,49 @@ pub fn run(daemon: Daemon) {
                 std::thread::sleep(Duration::from_secs(3600));
             },
         }
-        // Reflect pause state however it changed (menu, `sc pause`, or the GUI).
-        if let Some(h) = &handle {
-            let paused = daemon.capture_state() == CaptureState::Paused;
-            let _ = h.update(move |t: &mut SimpleClipTray| t.paused = paused);
+        // Reflect the state however it changed (menu, `sc pause`, the GUI, a
+        // game opening or closing, a new accent colour).
+        let now = shown_now(&daemon);
+        if now != shown {
+            shown = now;
+            if let Some(h) = &handle {
+                let _ = h.update(move |t: &mut SimpleClipTray| t.shown = now);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_state_has_its_own_icon() {
+        let base = Shown {
+            accent: [90, 140, 255],
+            paused: false,
+            waiting: false,
+        };
+        let icons = [
+            tray_icon_image(base),
+            tray_icon_image(Shown {
+                paused: true,
+                ..base
+            }),
+            tray_icon_image(Shown {
+                waiting: true,
+                ..base
+            }),
+            tray_icon_image(Shown {
+                accent: [255, 90, 90],
+                ..base
+            }),
+        ];
+        for (i, a) in icons.iter().enumerate() {
+            assert_eq!(a.data.len(), 32 * 32 * 4);
+            for b in &icons[i + 1..] {
+                assert_ne!(a.data, b.data);
+            }
         }
     }
 }

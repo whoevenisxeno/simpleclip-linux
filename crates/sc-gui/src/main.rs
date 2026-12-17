@@ -1,12 +1,24 @@
+mod addon;
 mod app;
 mod config_io;
 mod daemon;
 mod dialogs;
+mod dupes;
+mod hostapi;
+mod lengths;
 mod library;
+mod page;
+mod place;
 mod player;
 mod presets;
+mod report;
 mod screens;
+mod screenshot;
+mod sound;
 mod star;
+mod stats;
+#[cfg(test)]
+mod testkit;
 mod theme;
 mod themes;
 mod thumbs;
@@ -14,24 +26,29 @@ mod update;
 mod widgets;
 
 use app::ScApp;
+use sc_core::logo;
+use sc_core::look::look;
 
-/// The app icon, decoded for the window.
-fn window_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!("../../../assets/icon-256.png");
-    let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes[..]))
-        .read_info()
-        .ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut buf).ok()?;
-    if info.color_type != png::ColorType::Rgba {
-        return None;
+/// The window's title.
+pub const TITLE: &str = "SimpleClip";
+
+/// The window's Wayland app id and X11 class. The compositor matches it to the
+/// desktop entry (icon, taskbar grouping) and the daemon finds the window by it.
+pub const APP_ID: &str = "simpleclip";
+
+/// The icon of the running window, in the accent of the chosen theme.
+pub fn window_colors(g: &sc_core::config::GeneralSettings) -> logo::Colors {
+    logo::system(look(&g.theme, g.accent.as_deref(), true).accent)
+}
+
+pub const ICON_SIZE: u32 = 64;
+
+pub fn window_icon(colors: logo::Colors) -> egui::IconData {
+    egui::IconData {
+        rgba: logo::render(ICON_SIZE, &colors),
+        width: ICON_SIZE,
+        height: ICON_SIZE,
     }
-    buf.truncate(info.buffer_size());
-    Some(egui::IconData {
-        rgba: buf,
-        width: info.width,
-        height: info.height,
-    })
 }
 
 /// Only one SimpleClip window at a time: the first instance keeps an exclusive
@@ -70,23 +87,19 @@ fn main() -> eframe::Result<()> {
         }
         lock
     };
-    let mut viewport = egui::ViewportBuilder::default()
+    let general = sc_core::config::Config::default_path()
+        .and_then(|p| sc_core::config::Config::load(&p))
+        .map(|c| c.general)
+        .unwrap_or_default();
+    let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1080.0, 720.0])
         .with_min_inner_size([820.0, 560.0])
-        .with_title("SimpleClip")
-        // The compositor matches this to the desktop entry (icon, taskbar grouping)
-        // and the daemon finds the window by it.
-        .with_app_id("simpleclip");
-    if let Some(icon) = window_icon() {
-        viewport = viewport.with_icon(icon);
-    }
+        .with_title(TITLE)
+        .with_app_id(APP_ID)
+        .with_icon(window_icon(window_colors(&general)));
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
-        "SimpleClip",
-        options,
-        Box::new(|cc| Ok(Box::new(ScApp::new(cc)))),
-    )
+    eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(ScApp::new(cc)))))
 }

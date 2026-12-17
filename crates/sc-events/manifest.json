@@ -1,0 +1,9 @@
+{
+  "name": "events",
+  "version": "1.0.0",
+  "title": "Game events",
+  "about": "Saves a clip by itself on a multi-kill in Counter-Strike 2 or Dota 2.",
+  "exe": "sc-events",
+  "min_app": "7.0.0",
+  "background": true
+}

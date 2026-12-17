@@ -1,15 +1,15 @@
-//! Pop-over sheets for the clip library: a clip's details (rename, bookmarks,
-//! folder, note), the bookmark manager, and the new-folder prompt.
-
+use crate::addon::{self, Home};
 use crate::app::{ScApp, Screen, ToastKind};
 use crate::library::{self, COLORS};
 use crate::screens::gallery::{self, Clip};
 use crate::theme::{self, icon, pal};
 use crate::widgets;
-use egui::{vec2, Align, Align2, Color32, FontId, Layout, Order, RichText, Rounding, Sense, Ui};
+use egui::{
+    pos2, vec2, Align, Align2, Color32, FontId, Layout, Order, Rect, RichText, Rounding, Sense, Ui,
+};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// What is open right now, plus the text boxes' working copies.
 #[derive(Default)]
 pub struct SheetState {
     pub open: Option<PathBuf>,
@@ -21,33 +21,226 @@ pub struct SheetState {
     new_color: usize,
     pub folder_dialog: Option<FolderDialog>,
     error: Option<String>,
-    /// Size chosen for "Compress for Discord" (0 until chosen, meaning 10 MB).
-    compress_mb: u32,
-    compress_open: bool,
-    /// A compression running in the background, and what it will report.
-    compress_job: Option<crossbeam_channel::Receiver<Result<(PathBuf, f64), String>>>,
+    pub ask: Option<AskDialog>,
+    pub renaming: Option<Renaming>,
+    answers: HashMap<(String, String), Vec<String>>,
+}
+
+/// The small box that only renames, from a clip's right-click menu.
+pub struct Renaming {
+    path: PathBuf,
+    name: String,
+    /// The old name has been selected, ready to be typed over.
+    started: bool,
 }
 
 pub struct FolderDialog {
     pub name: String,
-    /// A clip to move into the new folder once it exists.
     pub move_clip: Option<PathBuf>,
 }
 
+pub struct AskDialog {
+    pub home: Home,
+    pub clip: Option<PathBuf>,
+    pub values: Vec<String>,
+    focused: bool,
+}
+
+impl AskDialog {
+    pub fn new(home: Home, clip: Option<PathBuf>, mut values: Vec<String>) -> Self {
+        values.resize(home.button.ask.len(), String::new());
+        Self {
+            home,
+            clip,
+            values,
+            focused: false,
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.values.iter().any(|v| !v.trim().is_empty())
+    }
+
+    pub fn answers(&self) -> Vec<(String, String)> {
+        self.home
+            .button
+            .ask
+            .iter()
+            .zip(&self.values)
+            .map(|(a, v)| (a.key.clone(), v.trim().to_string()))
+            .collect()
+    }
+
+    fn key(&self) -> (String, String) {
+        (self.home.addon.clone(), self.home.button.id.clone())
+    }
+}
+
 impl SheetState {
+    pub fn start_rename(&mut self, path: PathBuf) {
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        self.error = None;
+        self.renaming = Some(Renaming {
+            path,
+            name,
+            started: false,
+        });
+    }
+
     pub fn open_clip(&mut self, path: PathBuf) {
         self.open = Some(path);
         self.loaded_for = None;
         self.error = None;
     }
+
+    pub fn ask_for(&mut self, home: Home, clip: Option<PathBuf>) {
+        let key = (home.addon.clone(), home.button.id.clone());
+        let last = self.answers.get(&key).cloned().unwrap_or_default();
+        self.ask = Some(AskDialog::new(home, clip, last));
+    }
+
+    fn remember(&mut self, d: &AskDialog) {
+        self.answers.insert(d.key(), d.values.clone());
+    }
 }
 
-/// Draw whichever sheet is open. Call once per frame, after the main content.
+pub(crate) fn start_addon(app: &mut ScApp, h: &Home, clip: Option<PathBuf>, ctx: &egui::Context) {
+    if h.button.ask.is_empty() {
+        let clips = crate::screens::gallery::library_dirs(app);
+        app.settings.addon.press(h, clip, &[], clips, ctx);
+    } else {
+        app.sheet.ask_for(h.clone(), clip);
+    }
+}
+
+pub(crate) fn busy_text(h: &Home) -> String {
+    let b = h.button.busy.trim().trim_end_matches(['.', '\u{2026}']);
+    if b.is_empty() {
+        "Working\u{2026}".into()
+    } else {
+        format!("{b}\u{2026}")
+    }
+}
+
+pub(crate) fn addon_row(
+    ui: &mut Ui,
+    list: &[Home],
+    busy: bool,
+    at: Option<usize>,
+) -> Option<usize> {
+    let mut hit = None;
+    for (i, h) in list.iter().enumerate() {
+        if at == Some(i) {
+            let r = ui
+                .add_enabled_ui(false, |ui| {
+                    widgets::quiet_button(ui, Some(""), &busy_text(h))
+                })
+                .inner;
+            let spot = Rect::from_center_size(
+                pos2(r.rect.left() + 22.0, r.rect.center().y),
+                vec2(14.0, 14.0),
+            );
+            egui::Spinner::new()
+                .color(theme::pal_ui(ui).accent)
+                .paint_at(ui, spot);
+            continue;
+        }
+        let glyph = addon::glyph(&h.button.icon);
+        let mut r = ui
+            .add_enabled_ui(!busy, |ui| {
+                widgets::quiet_button(ui, Some(glyph), &h.button.label)
+            })
+            .inner;
+        if !h.button.hint.is_empty() {
+            r = r.on_hover_text(&h.button.hint);
+        }
+        if r.clicked() {
+            hit = Some(i);
+        }
+    }
+    hit
+}
+
+pub(crate) fn ask_form(ui: &mut Ui, d: &mut AskDialog) -> Option<bool> {
+    let mut out = None;
+    let mut enter = false;
+    ui.spacing_mut().item_spacing.y = 10.0;
+    title(ui, &d.home.button.label);
+    if !d.home.button.hint.is_empty() {
+        widgets::secondary(ui, &d.home.button.hint);
+    }
+    let w = ui.available_width();
+    for (i, a) in d.home.button.ask.iter().enumerate() {
+        field_label(ui, if a.label.is_empty() { &a.key } else { &a.label });
+        let max = if a.max == 0 {
+            usize::MAX
+        } else {
+            a.max as usize
+        };
+        let r = limited_box(ui, &mut d.values[i], &a.hint, w, max);
+        if i == 0 && !d.focused {
+            r.request_focus();
+            d.focused = true;
+        }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            enter = true;
+        }
+    }
+    let ready = d.ready();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if widgets::quiet_button(ui, None, "Cancel").clicked() {
+            out = Some(false);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let glyph = addon::glyph(&d.home.button.icon);
+            let r = ui
+                .add_enabled_ui(ready, |ui| {
+                    widgets::primary_button(ui, Some(glyph), &d.home.button.label)
+                })
+                .inner;
+            if r.clicked() {
+                out = Some(true);
+            }
+        });
+    });
+    if enter && ready {
+        out = Some(true);
+    }
+    out
+}
+
+fn ask_dialog(app: &mut ScApp, ctx: &egui::Context) {
+    let Some(mut d) = app.sheet.ask.take() else {
+        return;
+    };
+    let mut got = None;
+    let close = modal(ctx, "addon-ask", 420.0, |ui| got = ask_form(ui, &mut d));
+    app.sheet.remember(&d);
+    match got {
+        Some(true) => {
+            let clips = crate::screens::gallery::library_dirs(app);
+            app.settings
+                .addon
+                .press(&d.home, d.clip.clone(), &d.answers(), clips, ctx);
+        }
+        Some(false) => {}
+        None if close => {}
+        None => app.sheet.ask = Some(d),
+    }
+}
+
 pub fn show(app: &mut ScApp, ctx: &egui::Context) {
-    // A compression can be started from a card's menu with no sheet open.
-    poll_compress(app, ctx);
-    if app.sheet.folder_dialog.is_some() {
+    if app.sheet.ask.is_some() {
+        ask_dialog(app, ctx);
+    } else if app.sheet.folder_dialog.is_some() {
         folder_dialog(app, ctx);
+    } else if app.sheet.renaming.is_some() {
+        rename_dialog(app, ctx);
     } else if app.sheet.manage {
         manager(app, ctx);
     } else if app.sheet.open.is_some() {
@@ -55,8 +248,6 @@ pub fn show(app: &mut ScApp, ctx: &egui::Context) {
     }
 }
 
-/// A centred card over a dimmed backdrop. Returns true when the user asked to
-/// close it (backdrop click or Esc).
 pub(crate) fn modal(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
     let p = pal(ctx);
     let screen = ctx.screen_rect();
@@ -96,6 +287,51 @@ pub(crate) fn modal(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(
     close
 }
 
+/// A panel down the right edge, so the clips stay in view beside it.
+fn drawer(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let p = pal(ctx);
+    let screen = ctx.screen_rect();
+    let mut close = false;
+    egui::Area::new(egui::Id::new((id, "scrim")))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                Color32::from_black_alpha(if p.dark { 120 } else { 60 }),
+            );
+            if resp.clicked() {
+                close = true;
+            }
+        });
+    egui::Area::new(egui::Id::new(id))
+        .order(Order::Foreground)
+        .fixed_pos(egui::pos2(screen.right() - width - 44.0, screen.top()))
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(p.card)
+                .stroke(egui::Stroke::new(1.0_f32, p.line))
+                .shadow(theme::float_shadow(&p))
+                .inner_margin(egui::Margin::same(22.0))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.set_min_height(screen.height() - 46.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(screen.height() - 46.0)
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            add(ui);
+                        });
+                });
+        });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close = true;
+    }
+    close
+}
+
 fn title(ui: &mut Ui, text: &str) {
     let p = theme::pal_ui(ui);
     ui.label(
@@ -114,8 +350,17 @@ fn field_label(ui: &mut Ui, text: &str) {
     );
 }
 
-/// A text box in the app's inset style.
 fn text_box(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    limited_box(ui, text, hint, width, usize::MAX)
+}
+
+fn limited_box(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    max: usize,
+) -> egui::Response {
     let p = theme::pal_ui(ui);
     egui::Frame::none()
         .fill(p.card_hi)
@@ -124,7 +369,8 @@ fn text_box(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::Res
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(text)
-                    .hint_text(hint)
+                    .hint_text(egui::RichText::new(hint).color(theme::pal_ui(ui).text_3))
+                    .char_limit(max)
                     .frame(false)
                     .desired_width(width - 20.0),
             )
@@ -132,14 +378,11 @@ fn text_box(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::Res
         .inner
 }
 
-// ------------------------------------------------------------------ details --
-
 fn details(app: &mut ScApp, ctx: &egui::Context) {
     let Some(path) = app.sheet.open.clone() else {
         return;
     };
     let Some(clip) = app.gallery.find(&path) else {
-        // The file is gone (deleted or moved outside the app).
         app.sheet.open = None;
         return;
     };
@@ -155,175 +398,167 @@ fn details(app: &mut ScApp, ctx: &egui::Context) {
     }
 
     let mut done = false;
-    let close = modal(ctx, "clip-details", 720.0, |ui| {
+    let width = 340.0;
+    let close = drawer(ctx, "clip-details", width, |ui| {
         let p = theme::pal_ui(ui);
         ui.spacing_mut().item_spacing.y = 8.0;
-        let left_w = 300.0;
-        let right_w = 720.0 - left_w - 28.0;
 
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 28.0;
-
-            // Left: preview, when it happened, and the file actions.
-            ui.vertical(|ui| {
-                ui.set_width(left_w);
-                let resp =
-                    gallery::preview(app, ui, &clip, vec2(left_w, (left_w * 9.0 / 16.0).round()));
-                if resp.on_hover_text("Play").clicked() {
-                    gallery::open_path(&clip.path);
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "{}  \u{2022}  {}",
-                        gallery::ago(clip.modified),
-                        gallery::size_label(clip.bytes)
-                    ))
-                    .size(12.5)
-                    .color(p.text_2),
-                );
-                ui.add_space(6.0);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                if widgets::quiet_button(ui, Some(icon::PLAY), "Play").clicked() {
-                    gallery::open_path(&clip.path);
-                }
-                if !clip.is_image && widgets::quiet_button(ui, Some(icon::CUT), "Trim").clicked() {
-                    app.goto(Screen::Trim(clip.path.clone()));
+        ui.horizontal(|ui| {
+            title(ui, "Details");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::primary_button(ui, None, "Done").clicked() {
                     done = true;
                 }
-                if widgets::quiet_button(ui, Some(icon::COPY), "Copy file").clicked() {
-                    match gallery::copy_file(&clip.path) {
-                        Ok(()) => app.toast(
-                            "Copied. Paste it in Discord or any chat with Ctrl+V",
-                            ToastKind::Ok,
-                        ),
-                        Err(e) => app.toast(e, ToastKind::Warn),
-                    }
-                }
-                if !clip.is_image {
-                    let busy = app.sheet.compress_job.is_some();
-                    let label = if busy {
-                        "Compressing\u{2026}"
-                    } else {
-                        "Compress for Discord\u{2026}"
-                    };
-                    if widgets::quiet_button(ui, Some(icon::SHARE), label).clicked() && !busy {
-                        app.sheet.compress_open = !app.sheet.compress_open;
-                    }
-                    if app.sheet.compress_open && !busy {
-                        if app.sheet.compress_mb == 0 {
-                            app.sheet.compress_mb = 10;
-                        }
-                        widgets::segmented(
-                            ui,
-                            &mut app.sheet.compress_mb,
-                            &[(10, "10 MB"), (25, "25 MB"), (50, "50 MB")],
-                        );
-                        widgets::secondary(
-                            ui,
-                            "Saves a smaller copy that fits the upload limit. The original stays.",
-                        );
-                        if widgets::quiet_button(ui, None, "Compress").clicked() {
-                            start_compress(app, &clip);
-                        }
-                    }
-                }
-                if widgets::quiet_button(ui, Some(icon::FOLDER), "Show in folder").clicked() {
-                    gallery::reveal(&clip.path);
-                }
-                if widgets::quiet_button(ui, Some(icon::DELETE), "Delete").clicked() {
-                    delete_clip(app, &clip);
-                    done = true;
-                }
-            });
-
-            // Right: the editable details.
-            ui.vertical(|ui| {
-                ui.set_width(right_w);
-                title(ui, "Details");
-                ui.add_space(2.0);
-
-                field_label(ui, "Name");
-                ui.horizontal(|ui| {
-                    let ext = clip
-                        .path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("mp4")
-                        .to_string();
-                    let ext_w = 44.0;
-                    let r = text_box(ui, &mut app.sheet.name_buf, "Clip name", right_w - ext_w);
-                    ui.label(RichText::new(format!(".{ext}")).color(p.text_3));
-                    if r.lost_focus() {
-                        rename(app, &clip);
-                    }
-                });
-
-                ui.add_space(2.0);
-                field_label(ui, "Bookmarks");
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    let all = app.library.bookmarks.clone();
-                    let mine: Vec<u32> = app
-                        .library
-                        .bookmarks_of(&clip.path)
-                        .iter()
-                        .map(|b| b.id)
-                        .collect();
-                    for b in &all {
-                        if widgets::bookmark_pill(ui, &b.name, b.color, mine.contains(&b.id), false)
-                            .clicked()
-                        {
-                            app.library.toggle_bookmark(&clip.path, b.id);
-                        }
-                    }
-                    let label = if all.is_empty() {
-                        "Create a bookmark"
-                    } else {
-                        "Edit bookmarks"
-                    };
-                    if widgets::quiet_button(ui, None, label).clicked() {
-                        app.sheet.manage = true;
-                    }
-                });
-
-                ui.add_space(2.0);
-                field_label(ui, "Folder");
-                folder_picker(app, ui, &clip);
-
-                ui.add_space(2.0);
-                field_label(ui, "Note");
-                egui::Frame::none()
-                    .fill(p.card_hi)
-                    .rounding(Rounding::same(9.0))
-                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-                    .show(ui, |ui| {
-                        let r = ui.add(
-                            egui::TextEdit::multiline(&mut app.sheet.note_buf)
-                                .hint_text("Add a note\u{2026}")
-                                .frame(false)
-                                .desired_rows(4)
-                                .desired_width(f32::INFINITY),
-                        );
-                        if r.changed() {
-                            app.library.set_note(&clip.path, &app.sheet.note_buf);
-                        }
-                    });
-
-                if let Some(e) = app.sheet.error.clone() {
-                    widgets::notice(ui, p.red, &e);
-                }
-                ui.add_space(4.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::primary_button(ui, None, "Done").clicked() {
-                        done = true;
-                    }
-                });
             });
         });
+        ui.add_space(6.0);
+
+        // The chosen clip, with the stack behind it.
+        const STEP: f32 = 10.0;
+        let w = width - STEP * 2.0;
+        let h = (w * 9.0 / 16.0).round();
+        let (slot, _) = ui.allocate_exact_size(vec2(width, h + STEP * 2.0), Sense::hover());
+        let front =
+            egui::Rect::from_min_size(egui::pos2(slot.left(), slot.top() + STEP * 2.0), vec2(w, h));
+        widgets::stack(ui.painter(), front, STEP, theme::radius::TILE, p.card);
+        let mut shown = ui.new_child(egui::UiBuilder::new().max_rect(front));
+        let resp = gallery::preview(app, &mut shown, &clip, vec2(w, h));
+        if resp.on_hover_text("Play").clicked() {
+            gallery::play(app, &clip.path);
+        }
+        ui.label(
+            RichText::new(format!(
+                "{}, {}",
+                gallery::ago(clip.modified),
+                gallery::size_label(clip.bytes)
+            ))
+            .size(11.5)
+            .color(p.text_2),
+        );
+        if let Some(from) = app.library.source(&clip.path) {
+            egui::Frame::none()
+                .fill(p.card_hi)
+                .rounding(9.0)
+                .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+                .show(ui, |ui| {
+                    let text = RichText::new(format!("From {from}")).size(12.0);
+                    ui.add(egui::Label::new(text.color(p.text)).wrap());
+                });
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            if !clip.is_image && widgets::strong_button(ui, Some(icon::CUT), "Edit").clicked() {
+                app.goto(Screen::Edit(clip.path.clone()));
+                done = true;
+            }
+            if !clip.is_image
+                && widgets::primary_button(ui, Some(icon::SHARE), "Compress for Discord\u{2026}")
+                    .clicked()
+            {
+                app.share = Some(super::share::ShareState::choosing(clip.path.clone()));
+                done = true;
+            }
+            if widgets::quiet_button(ui, Some(icon::PLAY), "Play").clicked() {
+                gallery::play(app, &clip.path);
+            }
+            if widgets::quiet_button(ui, Some(icon::COPY), "Copy file").clicked() {
+                match gallery::copy_file(&clip.path) {
+                    Ok(()) => app.toast(
+                        "Copied. Paste it in Discord or any chat with Ctrl+V",
+                        ToastKind::Ok,
+                    ),
+                    Err(e) => app.toast(e, ToastKind::Warn),
+                }
+            }
+            if widgets::icon_button(ui, icon::FOLDER, "Show", "Show in folder", false).clicked() {
+                gallery::reveal(&clip.path);
+            }
+            if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true).clicked() {
+                delete_clip(app, &clip);
+                done = true;
+            }
+        });
+        if !clip.is_image {
+            clip_addons(app, ui, &clip);
+        }
+
+        ui.add_space(6.0);
+        field_label(ui, "Name");
+        ui.horizontal(|ui| {
+            let ext = clip
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mp4")
+                .to_string();
+            let r = text_box(ui, &mut app.sheet.name_buf, "Clip name", width - 62.0);
+            ui.label(RichText::new(format!(".{ext}")).color(p.text_3));
+            if r.lost_focus() {
+                rename(app, &clip);
+            }
+        });
+
+        ui.add_space(2.0);
+        field_label(ui, "Bookmarks");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let all = app.library.bookmarks.clone();
+            let mine: Vec<u32> = app
+                .library
+                .bookmarks_of(&clip.path)
+                .iter()
+                .map(|b| b.id)
+                .collect();
+            for b in &all {
+                if widgets::bookmark_pill(ui, &b.name, b.color, mine.contains(&b.id), false)
+                    .clicked()
+                {
+                    app.library.toggle_bookmark(&clip.path, b.id);
+                }
+            }
+            let label = if all.is_empty() {
+                "Create a bookmark"
+            } else {
+                "Edit bookmarks"
+            };
+            if widgets::quiet_button(ui, None, label).clicked() {
+                app.sheet.manage = true;
+            }
+        });
+
+        ui.add_space(2.0);
+        field_label(ui, "Folder");
+        folder_picker(app, ui, &clip);
+
+        ui.add_space(2.0);
+        field_label(ui, "Note");
+        egui::Frame::none()
+            .fill(p.card_hi)
+            .rounding(Rounding::same(theme::radius::CONTROL))
+            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+            .show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut app.sheet.note_buf)
+                        .hint_text(
+                            egui::RichText::new("Add a note\u{2026}")
+                                .color(theme::pal_ui(ui).text_3),
+                        )
+                        .frame(false)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                if r.changed() {
+                    app.library.set_note(&clip.path, &app.sheet.note_buf);
+                }
+            });
+
+        if let Some(e) = app.sheet.error.clone() {
+            widgets::notice(ui, p.red, &e);
+        }
     });
 
     if close || done {
-        // Commit a half-typed name and make sure the note reaches disk.
         if !done {
             rename(app, &clip);
         }
@@ -332,7 +567,21 @@ fn details(app: &mut ScApp, ctx: &egui::Context) {
     }
 }
 
-/// Apply the name box to the file (no-op if unchanged or empty).
+fn clip_addons(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
+    let list = app.settings.addon.buttons_at("clip");
+    if list.is_empty() {
+        return;
+    }
+    let job = app.settings.addon.running().cloned();
+    let at = job.as_ref().and_then(|j| {
+        list.iter()
+            .position(|h| j.is(h) && j.clip.as_deref() == Some(clip.path.as_path()))
+    });
+    if let Some(h) = addon_row(ui, &list, job.is_some(), at).and_then(|i| list.get(i)) {
+        start_addon(app, h, Some(clip.path.clone()), ui.ctx());
+    }
+}
+
 fn rename(app: &mut ScApp, clip: &Clip) {
     let current = app.sheet.open.clone().unwrap_or_else(|| clip.path.clone());
     let stem = current
@@ -342,7 +591,7 @@ fn rename(app: &mut ScApp, clip: &Clip) {
         .to_string();
     let wanted = app.sheet.name_buf.trim().to_string();
     if wanted.is_empty() {
-        app.sheet.name_buf = stem; // never rename to nothing; restore
+        app.sheet.name_buf = stem;
         return;
     }
     if library::clean_name(&wanted) == stem {
@@ -350,7 +599,6 @@ fn rename(app: &mut ScApp, clip: &Clip) {
     }
     match library::rename_clip(&current, &wanted) {
         Ok(new) => {
-            // A custom name no longer says which game this was, so remember it.
             app.library.set_game_if_unset(&current, &clip.game);
             after_file_change(app, &current, &new);
             app.sheet.name_buf = new
@@ -365,30 +613,79 @@ fn rename(app: &mut ScApp, clip: &Clip) {
     }
 }
 
-/// A clip's path changed (rename or move): keep every record pointing at it.
+fn rename_dialog(app: &mut ScApp, ctx: &egui::Context) {
+    let Some(mut r) = app.sheet.renaming.take() else {
+        return;
+    };
+    let Some(clip) = app.gallery.find(&r.path) else {
+        return;
+    };
+    let ext = clip
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .to_string();
+    let (mut go, mut cancel) = (false, false);
+    let error = app.sheet.error.clone();
+    let clicked_away = modal(ctx, "rename-clip", 440.0, |ui| {
+        let p = theme::pal_ui(ui);
+        title(ui, "Rename");
+        ui.horizontal(|ui| {
+            let mut edit = egui::TextEdit::singleline(&mut r.name)
+                .desired_width(ui.available_width() - 70.0)
+                .char_limit(120)
+                .show(ui);
+            if !r.started {
+                r.started = true;
+                edit.response.request_focus();
+                let all = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(r.name.chars().count()),
+                );
+                edit.state.cursor.set_char_range(Some(all));
+                edit.state.store(ui.ctx(), edit.response.id);
+            }
+            go |= edit.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.label(RichText::new(format!(".{ext}")).color(p.text_3));
+        });
+        if let Some(e) = &error {
+            widgets::notice(ui, p.red, e);
+        }
+        ui.horizontal(|ui| {
+            go |= widgets::primary_button(ui, None, "Rename").clicked();
+            cancel |= widgets::quiet_button(ui, None, "Cancel").clicked();
+        });
+    });
+    if cancel || clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.sheet.error = None;
+        return;
+    }
+    if go {
+        app.sheet.error = None;
+        app.sheet.name_buf = r.name.clone();
+        rename(app, &clip);
+        if app.sheet.error.is_none() {
+            return;
+        }
+        r.started = false;
+    }
+    app.sheet.renaming = Some(r);
+}
+
 fn after_file_change(app: &mut ScApp, old: &std::path::Path, new: &std::path::Path) {
     app.library.rekey(old, new);
+    if app.gallery.opened.as_deref() == Some(old) {
+        app.gallery.opened = Some(new.to_path_buf());
+    }
     app.thumbs.forget(old);
     app.gallery.rescan();
-    // Follow the clip if its details are what is open (not when a card's menu did it).
     if app.sheet.open.as_deref() == Some(old) {
         app.sheet.open = Some(new.to_path_buf());
         app.sheet.loaded_for = Some(new.to_path_buf());
     }
 }
 
-/// Start shrinking a clip to fit `mb` MB from a card's menu.
-pub fn compress_clip(app: &mut ScApp, clip: &Clip, mb: u32) {
-    if app.sheet.compress_job.is_some() {
-        app.toast("Already compressing a clip", ToastKind::Warn);
-        return;
-    }
-    app.sheet.compress_mb = mb;
-    start_compress(app, clip);
-    app.toast(format!("Compressing to fit {mb} MB\u{2026}"), ToastKind::Ok);
-}
-
-/// Move a clip into `dest` from a card's menu.
 pub fn move_clip_to(app: &mut ScApp, clip: &Clip, dest: &std::path::Path) {
     let root = app.cfg.save.resolve_dir();
     match library::move_clip(&clip.path, dest) {
@@ -403,7 +700,6 @@ pub fn move_clip_to(app: &mut ScApp, clip: &Clip, dest: &std::path::Path) {
     }
 }
 
-/// Ask for a new folder and move a clip into it.
 pub fn move_clip_to_new_folder(app: &mut ScApp, clip: &Clip) {
     app.sheet.folder_dialog = Some(FolderDialog {
         name: String::new(),
@@ -422,7 +718,6 @@ pub(crate) fn delete_clip(app: &mut ScApp, clip: &Clip) {
     app.gallery.rescan();
 }
 
-/// Where the clip lives, as a dropdown that moves it when changed.
 fn folder_picker(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
     let root = app.cfg.save.resolve_dir();
     let current_dir = clip
@@ -474,8 +769,6 @@ fn folder_picker(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
     }
 }
 
-// ---------------------------------------------------------------- bookmarks --
-
 fn manager(app: &mut ScApp, ctx: &egui::Context) {
     let mut done = false;
     let close = modal(ctx, "bookmark-manager", 500.0, |ui| {
@@ -488,8 +781,6 @@ fn manager(app: &mut ScApp, ctx: &egui::Context) {
         );
         ui.add_space(4.0);
 
-        // Existing bookmarks: colour, name, usage, delete. Edits are collected and
-        // applied after the loop so we aren't borrowing the library while drawing.
         let snapshot = app.library.bookmarks.clone();
         let mut edits: Vec<(u32, String, [u8; 3])> = Vec::new();
         let mut remove: Option<u32> = None;
@@ -540,7 +831,6 @@ fn manager(app: &mut ScApp, ctx: &egui::Context) {
             app.library.delete_bookmark(id);
         }
 
-        // New bookmark.
         ui.add_space(6.0);
         field_label(ui, "New bookmark");
         let mut add = false;
@@ -572,7 +862,6 @@ fn manager(app: &mut ScApp, ctx: &egui::Context) {
             let color = COLORS[app.sheet.new_color];
             app.library.add_bookmark(&app.sheet.new_name, color);
             app.sheet.new_name.clear();
-            // Next colour, so consecutive bookmarks differ by default.
             app.sheet.new_color = (app.sheet.new_color + 1) % COLORS.len();
         }
     });
@@ -581,8 +870,6 @@ fn manager(app: &mut ScApp, ctx: &egui::Context) {
         app.sheet.manage = false;
     }
 }
-
-// ------------------------------------------------------------------ folders --
 
 fn folder_dialog(app: &mut ScApp, ctx: &egui::Context) {
     let mut create = false;
@@ -663,65 +950,147 @@ fn make_folder(app: &mut ScApp) {
             }
         }
         Err(e) => {
-            // Keep the dialog open so the name can be fixed.
             app.sheet.error = Some(e);
             app.sheet.folder_dialog = Some(d);
         }
     }
 }
 
-/// Start shrinking a clip in the background (the daemon does the work).
-fn start_compress(app: &mut ScApp, clip: &Clip) {
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    let req = sc_core::ipc::Request::Compress {
-        path: clip.path.clone(),
-        target_mb: app.sheet.compress_mb.max(1),
-    };
-    app.sheet.compress_job = Some(rx);
-    app.sheet.compress_open = false;
-    std::thread::spawn(move || {
-        let result = match crate::daemon::request(req) {
-            Ok(sc_core::ipc::Response::Saved {
-                path,
-                duration_secs,
-            }) => Ok((path, duration_secs)),
-            Ok(sc_core::ipc::Response::Error { message }) => Err(message),
-            Ok(_) => Err("unexpected reply from SimpleClip".to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        let _ = tx.send(result);
-    });
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::Harness;
+    use egui::{Event, Key, Modifiers};
 
-/// Report a finished compression, and keep repainting while one is running.
-fn poll_compress(app: &mut ScApp, ctx: &egui::Context) {
-    let Some(rx) = &app.sheet.compress_job else {
-        return;
-    };
-    match rx.try_recv() {
-        Ok(Ok((path, _))) => {
-            app.sheet.compress_job = None;
-            app.library.set_compressed(&path, true);
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            app.gallery.rescan();
-            app.toast(
-                format!("Saved {name} ({})", gallery::size_label(size)),
-                ToastKind::Ok,
-            );
+    fn meme() -> Home {
+        let mut button = addon::meme_button();
+        button.ask[0].hint = "Top line".into();
+        button.ask[1].hint = "Bottom line".into();
+        Home {
+            addon: "meme".into(),
+            exe: PathBuf::from("sc-meme"),
+            button,
         }
-        Ok(Err(message)) => {
-            app.sheet.compress_job = None;
-            app.toast(message, ToastKind::Warn);
+    }
+
+    fn typed(text: &str) -> Vec<Event> {
+        vec![Event::Text(text.into())]
+    }
+
+    #[test]
+    fn typed_answers_go_out_with_the_primary_button() {
+        let mut d = AskDialog::new(meme(), Some(PathBuf::from("a.mp4")), Vec::new());
+        let mut out = None;
+        let mut h = Harness::new();
+        {
+            let mut f = |ui: &mut Ui| {
+                if let Some(r) = ask_form(ui, &mut d) {
+                    out = Some(r);
+                }
+            };
+            h.frame(Vec::new(), Modifiers::NONE, &mut f);
+            h.frame(typed(&"x".repeat(100)), Modifiers::NONE, &mut f);
+            h.click_text("Bottom line", &mut f);
+            h.frame(typed("actually hits"), Modifiers::NONE, &mut f);
+            h.click_nth("Meme captions", 1, &mut f);
         }
-        Err(crossbeam_channel::TryRecvError::Empty) => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        assert_eq!(out, Some(true));
+        assert_eq!(
+            d.answers(),
+            vec![
+                ("top".to_string(), "x".repeat(80)),
+                ("bottom".to_string(), "actually hits".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn enter_sends_the_answers() {
+        let mut d = AskDialog::new(meme(), None, Vec::new());
+        let mut out = None;
+        let mut h = Harness::new();
+        {
+            let mut f = |ui: &mut Ui| {
+                if let Some(r) = ask_form(ui, &mut d) {
+                    out = Some(r);
+                }
+            };
+            h.frame(Vec::new(), Modifiers::NONE, &mut f);
+            h.frame(typed("When the clip"), Modifiers::NONE, &mut f);
+            h.key(Key::Enter, Modifiers::NONE, &mut f);
         }
-        Err(crossbeam_channel::TryRecvError::Disconnected) => {
-            app.sheet.compress_job = None;
+        assert_eq!(out, Some(true));
+        assert_eq!(d.answers()[0].1, "When the clip");
+        assert_eq!(d.answers()[1].1, "");
+    }
+
+    #[test]
+    fn nothing_typed_means_nothing_to_send() {
+        let mut d = AskDialog::new(meme(), None, vec!["  ".into()]);
+        let out = std::cell::Cell::new(None);
+        let mut h = Harness::new();
+        {
+            let mut f = |ui: &mut Ui| {
+                if let Some(r) = ask_form(ui, &mut d) {
+                    out.set(Some(r));
+                }
+            };
+            h.frame(Vec::new(), Modifiers::NONE, &mut f);
+            h.click_nth("Meme captions", 1, &mut f);
+            assert_eq!(out.get(), None);
+            h.key(Key::Enter, Modifiers::NONE, &mut f);
+            assert_eq!(out.get(), None);
+            h.click_text("Cancel", &mut f);
         }
+        assert_eq!(out.get(), Some(false));
+        assert!(!d.ready());
+    }
+
+    #[test]
+    fn answers_are_remembered_per_button() {
+        let mut s = SheetState::default();
+        s.ask_for(meme(), None);
+        let mut d = s.ask.take().unwrap();
+        assert_eq!(d.values, vec![String::new(), String::new()]);
+        d.values[0] = "Top".into();
+        s.remember(&d);
+        s.ask_for(meme(), Some(PathBuf::from("b.mp4")));
+        assert_eq!(s.ask.as_ref().unwrap().values[0], "Top");
+        let mut other = meme();
+        other.button.id = "other".into();
+        s.ask_for(other, None);
+        assert_eq!(s.ask.as_ref().unwrap().values[0], "");
+    }
+
+    #[test]
+    fn a_running_clip_button_shows_its_busy_text() {
+        let list = vec![meme()];
+        let mut hit = None;
+        let mut h = Harness::new();
+        let mut idle = |ui: &mut Ui| {
+            if let Some(i) = addon_row(ui, &list, false, None) {
+                hit = Some(i);
+            }
+        };
+        h.frame(Vec::new(), Modifiers::NONE, &mut idle);
+        h.click_text("Meme captions", &mut idle);
+        assert_eq!(hit, Some(0));
+        hit = None;
+        let mut other = |ui: &mut Ui| {
+            if let Some(i) = addon_row(ui, &list, true, None) {
+                hit = Some(i);
+            }
+        };
+        h.frame(Vec::new(), Modifiers::NONE, &mut other);
+        h.click_text("Meme captions", &mut other);
+        assert_eq!(hit, None);
+        h.frame(Vec::new(), Modifiers::NONE, &mut |ui| {
+            addon_row(ui, &list, true, Some(0));
+        });
+        assert!(h.has("Making your meme\u{2026}"));
+        assert!(!h.has("Meme captions"));
+        let mut plain = meme();
+        plain.button.busy.clear();
+        assert_eq!(busy_text(&plain), "Working\u{2026}");
     }
 }

@@ -11,5 +11,8 @@ sc-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 crossbeam-channel.workspace = true
-# Linked from the system FFmpeg (VA-API, NVENC, libx264 as available).
+ab_glyph = "0.2"
 ffmpeg-next.workspace = true
+
+[features]
+sample = []

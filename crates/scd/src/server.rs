@@ -63,6 +63,15 @@ fn dispatch(req: Request, daemon: &Daemon) -> Response {
             },
             Err(message) => Response::Error { message },
         },
+        Request::GrabRegion { x0, y0, x1, y1 } => match daemon.grab_region([x0, y0, x1, y1]) {
+            Ok((width, height, gray, tint)) => Response::Region {
+                width,
+                height,
+                gray: sc_core::b64::encode(&gray),
+                tint: Some(sc_core::b64::encode(&tint)),
+            },
+            Err(message) => Response::Error { message },
+        },
         Request::Record => {
             daemon.set_recording(true);
             daemon.set_state(CaptureState::Active);
@@ -71,6 +80,20 @@ fn dispatch(req: Request, daemon: &Daemon) -> Response {
         Request::Stop => {
             daemon.set_recording(false);
             daemon.set_state(CaptureState::Stopped);
+            Response::Ok
+        }
+        Request::Popup { title, line } => {
+            crate::popup::configure(&daemon.config.read().unwrap().general);
+            crate::popup::show(crate::popup::Popup::simple(
+                crate::popup::Kind::Info,
+                &title,
+                &line,
+            ));
+            Response::Ok
+        }
+        Request::Shortcut { index } => {
+            let d = daemon.clone();
+            std::thread::spawn(move || crate::actions::shortcut(&d, index as usize));
             Response::Ok
         }
         Request::TestNotification => {
@@ -92,7 +115,6 @@ fn dispatch(req: Request, daemon: &Daemon) -> Response {
         }
         Request::Shutdown => {
             tracing::info!("shutdown requested over IPC");
-            // Let the reply reach the client before the process goes away.
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 std::process::exit(0);
@@ -131,7 +153,21 @@ fn dispatch(req: Request, daemon: &Daemon) -> Response {
             },
             Err(message) => Response::Error { message },
         },
-        Request::Compress { path, target_mb } => match compress(&path, target_mb) {
+        Request::Compress {
+            path,
+            target_mb,
+            max_height,
+            max_fps,
+            mute,
+        } => match compress(
+            &path,
+            &sc_core::compress::CompressOptions {
+                target_mb,
+                max_height,
+                max_fps,
+                mute,
+            },
+        ) {
             Ok((path, duration_secs)) => Response::Saved {
                 path,
                 duration_secs,
@@ -224,11 +260,14 @@ fn preview_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
-/// Shrink `path` to at most `target_mb` megabytes into `<name>-<n>mb.mp4` beside it.
-fn compress(path: &std::path::Path, target_mb: u32) -> Result<(std::path::PathBuf, f64), String> {
-    if target_mb == 0 || target_mb > 500 {
-        return Err("choose a size between 1 and 500 MB".into());
-    }
+/// Shrink `path` to fit the chosen size (and resolution, frame rate, sound)
+/// into `<name>-<n>mb.mp4` beside it.
+fn compress(
+    path: &std::path::Path,
+    opts: &sc_core::compress::CompressOptions,
+) -> Result<(std::path::PathBuf, f64), String> {
+    opts.validate()?;
+    let target_mb = opts.target_mb;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -240,9 +279,7 @@ fn compress(path: &std::path::Path, target_mb: u32) -> Result<(std::path::PathBu
         out = dir.join(format!("{stem}-{target_mb}mb-{n}.mp4"));
         n += 1;
     }
-    // Decimal megabytes, so the file is under the limit however it is counted.
-    let target = target_mb as u64 * 1_000_000;
-    sc_ffmpeg::compress_to_size(path, &out, target).map_err(|e| e.to_string())?;
+    sc_ffmpeg::compress(path, &out, opts).map_err(|e| e.to_string())?;
     let secs = media_duration(&out).unwrap_or(0.0);
     Ok((out, secs))
 }

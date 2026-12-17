@@ -6,13 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-/// Bump on any breaking change to the message shapes below. Once published,
-/// only additive changes are allowed within a version (§13).
 pub const IPC_VERSION: u32 = 1;
 
-/// Default socket/pipe name, overridable via `SC_SOCKET` for tests and
-/// side-by-side daemons.
 pub const DEFAULT_SOCKET_NAME: &str = "simpleclip.sock";
+/// One message is one line. A longer one is refused instead of being read into
+/// memory without end.
+const MAX_LINE: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -29,30 +28,22 @@ pub enum Request {
     Resume,
     ListMonitors,
     ListAudioDevices,
-    /// Ask the daemon to exit (used by `sc quit` and the installer).
     Shutdown,
-    /// Show a sample save card (and play the sound) with the current settings.
     TestNotification,
-    /// Bring the SimpleClip window up (or put it away if it is in front).
     OpenWindow,
-    /// Forget the screen chosen in the share dialog and ask again.
     ChooseScreen,
-    /// A small preview image of a saved clip, for the gallery.
     Thumbnail {
         path: PathBuf,
         width: u32,
     },
-    /// Length of a saved clip, for the trim view.
     Probe {
         path: PathBuf,
     },
-    /// The frame of a clip at a given time (for the trim view's scrubbing).
     Frame {
         path: PathBuf,
         secs: f64,
         width: u32,
     },
-    /// Lossless trim of a saved clip into a new file.
     Trim {
         path: PathBuf,
         start_secs: f64,
@@ -60,24 +51,39 @@ pub enum Request {
         #[serde(default)]
         dest: TrimDest,
     },
-    /// Re-encode a saved clip to fit under `target_mb` megabytes (for Discord and chat
-    /// upload limits), as a new file beside it.
     Compress {
         path: PathBuf,
         target_mb: u32,
+        #[serde(default)]
+        max_height: Option<u32>,
+        #[serde(default)]
+        max_fps: Option<u32>,
+        #[serde(default)]
+        mute: bool,
+    },
+    GrabRegion {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    },
+    Popup {
+        title: String,
+        line: String,
+    },
+    /// Run the n-th of the user's own shortcuts. Linux compositors bind keys to
+    /// `sc shortcut <n>`, which sends this.
+    Shortcut {
+        index: u32,
     },
 }
 
-/// Where a trimmed copy is written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrimDest {
-    /// The configured trim folder, or beside the original when none is set.
     #[default]
     Default,
-    /// Always beside the original (used when replacing it).
     Beside,
-    /// A scratch folder, for previewing; cleaned up automatically.
     Temp,
 }
 
@@ -91,6 +97,9 @@ pub struct StatusReport {
     pub encoder: Option<EncoderKind>,
     pub drift_ms: f64,
     pub daemon_version: String,
+    /// Resting because only games are recorded and none is open.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,7 +114,6 @@ pub enum Response {
     Probed {
         duration_secs: f64,
     },
-    /// Path of a cached preview PNG.
     Thumbnail {
         path: PathBuf,
     },
@@ -114,6 +122,13 @@ pub enum Response {
     },
     AudioDevices {
         devices: Vec<AudioDevice>,
+    },
+    Region {
+        width: u32,
+        height: u32,
+        gray: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint: Option<String>,
     },
     Ok,
     Error {
@@ -138,8 +153,6 @@ impl<T> Envelope<T> {
     }
 }
 
-/// Write one newline-delimited JSON message. Framing is a trailing '\n'; the
-/// version field inside the envelope guards against schema drift.
 pub fn write_message<W: Write, T: Serialize>(w: &mut W, msg: &Envelope<T>) -> Result<()> {
     let mut line = serde_json::to_vec(msg)?;
     line.push(b'\n');
@@ -148,15 +161,19 @@ pub fn write_message<W: Write, T: Serialize>(w: &mut W, msg: &Envelope<T>) -> Re
     Ok(())
 }
 
-/// Read one newline-delimited JSON message and check the protocol version.
 pub fn read_message<R: BufRead, T: for<'de> Deserialize<'de>>(
     r: &mut R,
     expected_version: u32,
 ) -> Result<Option<Envelope<T>>> {
     let mut line = String::new();
-    let n = r.read_line(&mut line)?;
+    let n = std::io::Read::take(&mut *r, MAX_LINE).read_line(&mut line)?;
     if n == 0 {
         return Ok(None);
+    }
+    if n as u64 >= MAX_LINE && !line.ends_with('\n') {
+        return Err(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "message too long").into(),
+        );
     }
     let env: Envelope<T> = serde_json::from_str(line.trim_end())?;
     if env.version != expected_version {
@@ -171,6 +188,75 @@ pub fn read_message<R: BufRead, T: for<'de> Deserialize<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_region_without_a_tint_still_reads() {
+        let text = r#"{"type":"region","width":1,"height":1,"gray":"AA=="}"#;
+        match serde_json::from_str::<Response>(text).unwrap() {
+            Response::Region { tint, .. } => assert!(tint.is_none()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_endless_message_is_refused() {
+        let endless = std::io::BufReader::new(std::io::repeat(b'a'));
+        let mut reader = endless;
+        assert!(read_message::<_, Request>(&mut reader, IPC_VERSION).is_err());
+    }
+
+    #[test]
+    fn a_popup_request_round_trips() {
+        let req = Request::Popup {
+            title: "Game events test".into(),
+            line: "Double kill".into(),
+        };
+        let text = serde_json::to_string(&req).unwrap();
+        assert!(text.contains("popup"), "{text}");
+        match serde_json::from_str::<Request>(&text).unwrap() {
+            Request::Popup { title, line } => assert_eq!(
+                (title.as_str(), line.as_str()),
+                ("Game events test", "Double kill")
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn grabbing_a_region_round_trips() {
+        let req = Request::GrabRegion {
+            x0: 0.74,
+            y0: 0.06,
+            x1: 1.0,
+            y1: 0.36,
+        };
+        let text = serde_json::to_string(&req).unwrap();
+        assert!(text.contains("grab_region"), "{text}");
+        match serde_json::from_str::<Request>(&text).unwrap() {
+            Request::GrabRegion { x0, y1, .. } => assert_eq!((x0, y1), (0.74, 0.36)),
+            other => panic!("{other:?}"),
+        }
+        let reply = Response::Region {
+            width: 2,
+            height: 1,
+            gray: crate::b64::encode(&[10, 200]),
+            tint: Some(crate::b64::encode(&[100, 150])),
+        };
+        let text = serde_json::to_string(&reply).unwrap();
+        match serde_json::from_str::<Response>(&text).unwrap() {
+            Response::Region {
+                width,
+                height,
+                gray,
+                tint,
+            } => {
+                assert_eq!((width, height), (2, 1));
+                assert_eq!(crate::b64::decode(&gray).unwrap(), vec![10, 200]);
+                assert_eq!(crate::b64::decode(&tint.unwrap()).unwrap(), vec![100, 150]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
     use std::io::BufReader;
 
     #[test]
@@ -192,6 +278,54 @@ mod tests {
                 last_secs: Some(30)
             }
         );
+    }
+
+    #[test]
+    fn an_old_compress_request_still_reads_and_gets_plain_defaults() {
+        let old = r#"{"version":1,"id":3,"payload":{"cmd":"compress","path":"C:/Clips/a.mp4","target_mb":25}}"#;
+        let mut reader = BufReader::new(old.as_bytes());
+        let got: Envelope<Request> = read_message(&mut reader, IPC_VERSION).unwrap().unwrap();
+        match got.payload {
+            Request::Compress {
+                target_mb,
+                max_height,
+                max_fps,
+                mute,
+                ..
+            } => {
+                assert_eq!(target_mb, 25);
+                assert_eq!((max_height, max_fps, mute), (None, None, false));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_compress_request_roundtrips_with_its_options() {
+        let mut buf = Vec::new();
+        let req = Envelope::new(
+            4,
+            Request::Compress {
+                path: "C:/Clips/a.mp4".into(),
+                target_mb: 50,
+                max_height: Some(720),
+                max_fps: Some(30),
+                mute: true,
+            },
+        );
+        write_message(&mut buf, &req).unwrap();
+        let mut reader = BufReader::new(&buf[..]);
+        let got: Envelope<Request> = read_message(&mut reader, IPC_VERSION).unwrap().unwrap();
+        assert!(matches!(
+            got.payload,
+            Request::Compress {
+                target_mb: 50,
+                max_height: Some(720),
+                max_fps: Some(30),
+                mute: true,
+                ..
+            }
+        ));
     }
 
     #[test]

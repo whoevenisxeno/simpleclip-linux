@@ -20,7 +20,7 @@ crossbeam-channel.workspace = true
 directories.workspace = true
 eframe = { version = "0.29", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 egui = "0.29"
-time = { version = "0.3.55", features = ["local-offset"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 png = "0.18.1"
 
 rfd = "0.17.2"
@@ -30,3 +30,7 @@ trash = "5.2.9"
 wl-clipboard-rs = "0.9"
 libc = "0.2"
 egui-phosphor = "0.7"
+x11rb = "0.13"
+
+[dev-dependencies]
+sc-ffmpeg = { path = "../sc-ffmpeg", features = ["sample"] }

@@ -33,10 +33,6 @@ pub fn forget_token() {
     }
 }
 
-/// Runs the whole capture lifetime: negotiate the portal ScreenCast session, open
-/// the PipeWire remote, then hand off to the (blocking) PipeWire stream loop. The
-/// portal session is held in this scope for the entire capture so the compositor
-/// keeps streaming; it closes when this function returns.
 pub async fn run(
     slot: Arc<Mutex<Slot>>,
     ready: crossbeam_channel::Sender<()>,

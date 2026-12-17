@@ -2,8 +2,6 @@ use sc_core::config::{Config, FolderPolicy};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Resolve the full output path for a saved clip from config: base directory,
-/// folder policy (flat / per-day / per-app), and the filename template.
 pub fn clip_path(cfg: &Config, app: Option<&str>) -> PathBuf {
     media_path(cfg, app, "mp4")
 }
@@ -32,9 +30,6 @@ fn media_path(cfg: &Config, app: Option<&str>, ext: &str) -> PathBuf {
         .replace("{app}", app.unwrap_or(""));
     let name = clean(&name);
     let path = dir.join(format!("{name}.{ext}"));
-    // Same-day clips without a time in the name would collide; add one if needed,
-    // and a counter if even that is taken (saves in the same second must never
-    // overwrite each other).
     if !path.exists() {
         return path;
     }
@@ -48,8 +43,6 @@ fn media_path(cfg: &Config, app: Option<&str>, ext: &str) -> PathBuf {
         .unwrap_or(timed)
 }
 
-/// Collapse anything that isn't alphanumeric or `_` into single dashes, so an
-/// empty {app} in "sc-{app}-{date}" yields "sc-<date>", not "sc--<date>".
 fn clean(s: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;

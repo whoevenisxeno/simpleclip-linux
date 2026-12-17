@@ -1,29 +1,42 @@
-// Encode path: system FFmpeg. VA-API first, then NVENC, then libx264 so capture
-// still works on a machine with no usable GPU encoder.
-
 mod audio_encoder;
+pub mod caption;
 mod compress;
 mod convert;
+mod edit;
 mod encoder;
 mod hw;
+mod input;
 mod mux;
 mod player;
 mod recorder;
+#[cfg(any(test, feature = "sample"))]
+pub mod sample;
+mod stretch;
 mod thumb;
 mod trim;
 
 pub use audio_encoder::AacEncoder;
-pub use compress::{compress_to_size, Compressed};
+pub use compress::{
+    audio_peaks, compress, compress_watched, plan_compress, source_facts, source_fps, CompressPlan,
+    Compressed, Source, PEAK_SECS,
+};
 pub use convert::Bgra2Nv12;
+pub use edit::{
+    render as render_edit, render_painted, Canvas, Painter, Progress as EditProgress, Rendered,
+    Stamp, CANCELLED,
+};
 pub use encoder::{CodecParams, Encoder};
 pub use mux::Mp4Muxer;
-pub use player::{media_info, spawn_audio, spawn_video, MediaInfo, VideoFrame, AUDIO_RATE};
+pub use player::{
+    first_pts, media_info, spawn_audio, spawn_video, MediaInfo, VideoFrame, AUDIO_RATE,
+};
 pub use recorder::Recorder;
+pub use stretch::Stretcher;
 pub use thumb::{frame_at, thumbnail};
-pub use trim::{probe_duration, trim_copy};
+pub use trim::{probe_duration, trim_copy, with_sound_of};
 
 use ffmpeg_next as ff;
-use sc_core::encode::EncoderKind;
+use sc_core::encode::{Codec, EncoderKind};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -37,7 +50,6 @@ pub enum Error {
     Av { code: i32, ctx: &'static str },
 }
 
-/// Plain wording for the FFmpeg errors people actually meet.
 fn av_message(code: i32, ctx: &str) -> String {
     match code {
         -2 => "couldn't open the file; it may have been moved or deleted".into(),
@@ -47,25 +59,41 @@ fn av_message(code: i32, ctx: &str) -> String {
     }
 }
 
-/// Initialize FFmpeg once. Cheap to call repeatedly.
 pub fn init() -> Result<()> {
     ff::init().map_err(|e| Error::Ffmpeg(e.to_string()))
 }
 
-/// H.264 encoders in priority order. Hardware first; the last entry is the
-/// software fallback (needs an FFmpeg built with libx264).
 pub(crate) const H264_CANDIDATES: &[(EncoderKind, &str)] = &[
     (EncoderKind::Vaapi, "h264_vaapi"),
     (EncoderKind::Nvenc, "h264_nvenc"),
     (EncoderKind::Software, "libx264"),
 ];
 
-/// What `Encoder::new` actually tries, in order: the first that really opens wins.
 pub(crate) const ENCODE_ORDER: &[(EncoderKind, &str)] = H264_CANDIDATES;
 
-/// Probe H.264 encoders in priority order and return the first whose FFmpeg
-/// codec is present in this build. Actual device-open is verified when an
-/// `Encoder` is constructed (§6.1: probe that it really initializes).
+/// H.265. Hardware only: encoding it on the processor would cost far more than
+/// it saves.
+const HEVC_ORDER: &[(EncoderKind, &str)] = &[
+    (EncoderKind::Vaapi, "hevc_vaapi"),
+    (EncoderKind::Nvenc, "hevc_nvenc"),
+];
+
+pub(crate) fn encode_order(codec: Codec) -> &'static [(EncoderKind, &'static str)] {
+    match codec {
+        Codec::H264 => ENCODE_ORDER,
+        Codec::Hevc => HEVC_ORDER,
+        Codec::Av1 => &[],
+    }
+}
+
+pub(crate) fn codec_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "h264",
+        Codec::Hevc => "hevc",
+        Codec::Av1 => "av1",
+    }
+}
+
 pub fn detect_h264_encoder() -> Option<(EncoderKind, &'static str)> {
     H264_CANDIDATES
         .iter()

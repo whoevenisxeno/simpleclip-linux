@@ -14,3 +14,4 @@ toml.workspace = true
 directories.workspace = true
 tracing.workspace = true
 crossbeam-channel.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

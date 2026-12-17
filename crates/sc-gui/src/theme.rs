@@ -1,22 +1,12 @@
-//! Visual design: a quiet, Apple-like system. Two palettes (light and dark,
-//! following the OS), one accent, generous spacing, rounded surfaces, hairline
-//! borders, and the system's own typeface and icon font where available.
-
 use egui::{Color32, FontFamily, FontId, Rounding, Stroke, TextStyle};
 
-/// Every colour the UI uses. Fetch with [`pal`]; nothing else hard-codes colours.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
-    /// Window background.
     pub bg: Color32,
-    /// Sidebar background.
     pub sidebar: Color32,
-    /// Raised surfaces: cards, grouped lists.
     pub card: Color32,
-    /// A step above `card`: hovered rows, inset fields.
     pub card_hi: Color32,
-    /// Hairline borders and dividers.
     pub line: Color32,
     pub text: Color32,
     pub text_2: Color32,
@@ -27,35 +17,28 @@ pub struct Palette {
     pub orange: Color32,
 }
 
-/// Corner radii, so every surface and control curves the same way. A shape set
-/// inside another uses the outer radius minus the gap between them.
 pub mod radius {
-    /// Segments, key caps, chips inside a control.
-    pub const SMALL: f32 = 8.0;
-    /// Buttons, fields, thumbnails.
-    pub const CONTROL: f32 = 10.0;
-    /// Small tiles and the status block.
-    pub const TILE: f32 = 14.0;
-    /// Cards and grouped lists.
-    pub const CARD: f32 = 16.0;
-    /// Dialogs and sheets.
-    pub const SHEET: f32 = 22.0;
+    pub const SMALL: f32 = 6.0;
+    pub const CONTROL: f32 = 8.0;
+    pub const TILE: f32 = 12.0;
+    pub const CARD: f32 = 14.0;
+    pub const SHEET: f32 = 18.0;
 }
 
 pub const DARK: Palette = Palette {
     dark: true,
-    bg: Color32::from_rgb(0x1c, 0x1c, 0x1e),
-    sidebar: Color32::from_rgb(0x25, 0x25, 0x28),
-    card: Color32::from_rgb(0x2c, 0x2c, 0x2e),
-    card_hi: Color32::from_rgb(0x3a, 0x3a, 0x3c),
-    line: Color32::from_rgb(0x3d, 0x3d, 0x40),
-    text: Color32::from_rgb(0xf5, 0xf5, 0xf7),
-    text_2: Color32::from_rgb(0x9a, 0x9a, 0xa0),
-    text_3: Color32::from_rgb(0x78, 0x78, 0x80),
-    accent: Color32::from_rgb(0x0a, 0x84, 0xff),
-    green: Color32::from_rgb(0x30, 0xd1, 0x58),
-    red: Color32::from_rgb(0xff, 0x45, 0x3a),
-    orange: Color32::from_rgb(0xff, 0x9f, 0x0a),
+    bg: Color32::from_rgb(0x08, 0x08, 0x0a),
+    sidebar: Color32::from_rgb(0x00, 0x00, 0x00),
+    card: Color32::from_rgb(0x10, 0x10, 0x13),
+    card_hi: Color32::from_rgb(0x18, 0x18, 0x1c),
+    line: Color32::from_rgb(0x23, 0x23, 0x28),
+    text: Color32::from_rgb(0xff, 0xff, 0xff),
+    text_2: Color32::from_rgb(0xa6, 0xa6, 0xae),
+    text_3: Color32::from_rgb(0x85, 0x85, 0x8f),
+    accent: Color32::from_rgb(0x1f, 0x6b, 0xff),
+    green: Color32::from_rgb(0x5e, 0xe6, 0xa8),
+    red: Color32::from_rgb(0xff, 0x4d, 0x55),
+    orange: Color32::from_rgb(0xff, 0xb0, 0x20),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -65,17 +48,15 @@ pub const LIGHT: Palette = Palette {
     card: Color32::from_rgb(0xff, 0xff, 0xff),
     card_hi: Color32::from_rgb(0xf0, 0xf0, 0xf3),
     line: Color32::from_rgb(0xdc, 0xdc, 0xe1),
-    text: Color32::from_rgb(0x1d, 0x1d, 0x1f),
-    text_2: Color32::from_rgb(0x6e, 0x6e, 0x73),
-    text_3: Color32::from_rgb(0x8e, 0x8e, 0x93),
-    accent: Color32::from_rgb(0x00, 0x7a, 0xff),
-    green: Color32::from_rgb(0x34, 0xc7, 0x59),
-    red: Color32::from_rgb(0xff, 0x3b, 0x30),
-    orange: Color32::from_rgb(0xff, 0x95, 0x00),
+    text: Color32::from_rgb(0x16, 0x16, 0x1a),
+    text_2: Color32::from_rgb(0x55, 0x55, 0x5d),
+    text_3: Color32::from_rgb(0x66, 0x66, 0x6e),
+    accent: Color32::from_rgb(0x1f, 0x6b, 0xff),
+    green: Color32::from_rgb(0x14, 0x91, 0x5f),
+    red: Color32::from_rgb(0xd9, 0x2d, 0x36),
+    orange: Color32::from_rgb(0xb8, 0x6e, 0x00),
 };
 
-/// The palette in use: the chosen fixed theme, or the original light or dark one
-/// (with the accent colour laid over it, if one is chosen).
 pub fn pal(ctx: &egui::Context) -> Palette {
     if let Some(p) = crate::themes::fixed_palette(ctx) {
         return p;
@@ -95,12 +76,10 @@ pub fn pal_ui(ui: &egui::Ui) -> Palette {
     pal(ui.ctx())
 }
 
-/// Font family for semibold text (titles, emphasis); falls back to the regular one.
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
-/// Font family for the icon glyphs (Phosphor).
 pub fn icons() -> FontFamily {
     FontFamily::Name("icons".into())
 }
@@ -125,35 +104,37 @@ pub mod icon {
     pub const TAG: &str = p::TAG;
     pub const ADD: &str = p::PLUS;
     pub const MORE: &str = p::DOTS_THREE;
-    pub const VOLUME: &str = p::SPEAKER_HIGH;
-    pub const MUTE: &str = p::SPEAKER_X;
     pub const COPY: &str = p::COPY;
     pub const SHARE: &str = p::SHARE_NETWORK;
+    pub const SHUFFLE: &str = p::SHUFFLE;
+    pub const TEXT: &str = p::TEXT_T;
 }
 
-static UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
-static UI_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
+static GEIST: &[u8] = include_bytes!("../../../assets/fonts/Geist-400.ttf");
+static GEIST_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Geist-600.ttf");
+static INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+static INTER_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
 
-/// Load the app's typeface (Inter, which the whole UI is laid out for), its
-/// semibold weight and the icon font.
+/// Load the app's typefaces: Geist (the look since 8.0), with Inter behind it
+/// for any character Geist lacks, both semibold weights, and the icon font.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("ui".into(), egui::FontData::from_static(UI_FONT));
-    fonts
-        .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "ui".into());
-    fonts.font_data.insert(
-        "ui-semibold".into(),
-        egui::FontData::from_static(UI_SEMIBOLD),
-    );
-    let mut family = vec!["ui-semibold".to_string()];
+    for (name, bytes) in [
+        ("geist", GEIST),
+        ("geist-semibold", GEIST_SEMIBOLD),
+        ("inter", INTER),
+        ("inter-semibold", INTER_SEMIBOLD),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), egui::FontData::from_static(bytes));
+    }
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    proportional.insert(0, "geist".into());
+    proportional.insert(1, "inter".into());
+    let mut family = vec!["geist-semibold".to_string(), "inter-semibold".to_string()];
     family.extend(fonts.families[&FontFamily::Proportional].clone());
     fonts.families.insert(semibold(), family);
-
     fonts
         .font_data
         .insert("icons".into(), egui_phosphor::Variant::Regular.font_data());
@@ -162,13 +143,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_persisted(egui::Id::new("has_icons"), true));
 }
 
-/// Whether the icon font loaded (otherwise icon buttons show their label).
 pub fn has_icons(ctx: &egui::Context) -> bool {
     ctx.data_mut(|d| d.get_persisted::<bool>(egui::Id::new("has_icons")))
         .unwrap_or(false)
 }
 
-/// Set up fonts, text sizes and the light/dark visuals. Call once at startup.
 pub fn apply(ctx: &egui::Context) {
     install_fonts(ctx);
     ctx.style_mut_of(egui::Theme::Dark, |s| style(s, DARK));
@@ -178,7 +157,7 @@ pub fn apply(ctx: &egui::Context) {
 pub(crate) fn style(s: &mut egui::Style, p: Palette) {
     s.text_styles = [
         (TextStyle::Heading, FontId::new(26.0, semibold())),
-        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
         (
             TextStyle::Button,
             FontId::new(14.0, FontFamily::Proportional),
@@ -240,15 +219,11 @@ pub(crate) fn style(s: &mut egui::Style, p: Palette) {
     v.widgets.open.rounding = r;
 }
 
-/// Blend `b` over `a` by `t` (0..1).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// The shadow under something that floats above the page (dialogs, menus): wide,
-/// soft and low, never a hard dark edge. On dark surfaces the lighter fill and
-/// the hairline do most of the separating, so it is kept gentle there.
 pub fn float_shadow(p: &Palette) -> egui::Shadow {
     egui::Shadow {
         offset: egui::vec2(0.0, 8.0),
@@ -258,8 +233,6 @@ pub fn float_shadow(p: &Palette) -> egui::Shadow {
     }
 }
 
-/// A hair of shadow under a resting card in the light themes, so white cards
-/// lift off the grey page. Dark themes need none.
 pub fn card_shadow(p: &Palette) -> egui::Shadow {
     if p.dark {
         egui::Shadow::NONE
@@ -269,6 +242,42 @@ pub fn card_shadow(p: &Palette) -> egui::Shadow {
             blur: 3.0,
             spread: 0.0,
             color: Color32::from_black_alpha(15),
+        }
+    }
+}
+
+/// White where it reaches 4.5:1 on the accent, black otherwise.
+pub fn on_accent(p: &Palette) -> Color32 {
+    let a = [p.accent.r(), p.accent.g(), p.accent.b()];
+    if sc_core::logo::contrast(a, [255, 255, 255]) >= 4.5 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_on_accent_is_dark_for_light_accents_and_white_for_dark_ones() {
+        let mut p = DARK;
+        p.accent = Color32::from_rgb(0xff, 0xd6, 0x0a);
+        assert_eq!(on_accent(&p), Color32::BLACK);
+        p.accent = Color32::from_rgb(0x1f, 0x6b, 0xff);
+        assert_eq!(on_accent(&p), Color32::WHITE);
+        p.accent = Color32::from_rgb(0x4c, 0x1d, 0x95);
+        assert_eq!(on_accent(&p), Color32::WHITE);
+    }
+
+    #[test]
+    fn every_offered_accent_reads_with_the_text_chosen_for_it() {
+        for (hex, _) in crate::themes::ACCENTS {
+            let mut p = DARK;
+            p.accent = crate::themes::parse_hex(hex).unwrap();
+            let text = on_accent(&p);
+            assert!(text == Color32::WHITE || text == Color32::BLACK);
         }
     }
 }

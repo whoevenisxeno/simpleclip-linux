@@ -1,25 +1,15 @@
 use crate::hw;
 use crate::{Error, Result};
 use ffmpeg_next::ffi;
-use sc_core::encode::{EncodedPacket, EncoderKind};
+use sc_core::encode::{Codec, EncodedPacket, EncoderKind, Wanted};
 use sc_core::time::Timestamp;
 use std::ffi::CString;
 use std::ptr;
 
-const TIMEBASE_HZ: i64 = 1_000_000; // microsecond encoder timebase for variable-rate capture
+const TIMEBASE_HZ: i64 = 1_000_000;
 
-/// H.264 encoder that emits encoded packets (it does not mux). Feed it NV12
-/// frames with a monotonic nanosecond timestamp and it returns packets carrying
-/// real PTS, so variable-rate screen capture plays back at the right speed.
-/// Global headers are always on so an MP4 muxer built from this encoder gets
-/// SPS/PPS in the container header.
-///
-/// With VA-API frames are uploaded to a hardware surface. NVENC and libx264 take
-/// system-memory NV12 directly, so no frame pool is needed; `new` walks the
-/// candidate list and keeps the first that really opens.
 pub struct Encoder {
     ctx: *mut ffi::AVCodecContext,
-    // Null unless the encoder is VA-API; other encoders take plain NV12.
     device: *mut ffi::AVBufferRef,
     frames: *mut ffi::AVBufferRef,
     width: i32,
@@ -27,17 +17,15 @@ pub struct Encoder {
     base_ns: Option<i64>,
     kind: EncoderKind,
     name: &'static str,
-    gop: i64,
-    sent: i64,
-    /// Frames go in as BGRA and the encoder converts to YUV on the GPU, skipping
-    /// the CPU swscale step (cheaper CPU, hardware encoders only).
+    key_every_us: i64,
+    last_key_us: Option<i64>,
     bgra: bool,
 }
 
-// Owned by, and used from, a single encode thread; moving it there is sound.
 unsafe impl Send for Encoder {}
 
 impl Encoder {
+    /// An H.264 encoder fed from ordinary memory.
     pub fn new(
         width: u32,
         height: u32,
@@ -46,38 +34,35 @@ impl Encoder {
         gop_frames: u32,
         gpu_convert: bool,
     ) -> Result<Self> {
+        let want = Wanted {
+            codec: Codec::H264,
+            width,
+            height,
+            fps,
+            bitrate_kbps,
+            gop_frames,
+        };
+        Self::in_memory(want, gpu_convert)
+    }
+
+    pub fn in_memory(want: Wanted, gpu_convert: bool) -> Result<Self> {
         crate::init()?;
-        let (w, h) = (width as i32, height as i32);
-        let mut last_err = Error::NoEncoder { codec: "h264" };
-        // `SC_ENCODER=libx264` (or any FFmpeg encoder name in the list) pins the
-        // choice, for testing fallbacks and for working around a driver bug.
+        let mut last_err = Error::NoEncoder {
+            codec: crate::codec_name(want.codec),
+        };
         let forced = std::env::var("SC_ENCODER").ok();
-        for &(kind, name) in crate::ENCODE_ORDER {
+        for &(kind, name) in crate::encode_order(want.codec) {
             if forced.as_deref().is_some_and(|f| f != name) {
                 continue;
             }
-            // With GPU conversion requested, try BGRA input first on the encoders
-            // that take it, then fall back to NV12 on the same encoder.
             let modes: &[bool] = if gpu_convert && bgra_capable(kind) {
                 &[true, false]
             } else {
                 &[false]
             };
             for &bgra in modes {
-                let mut enc = Self {
-                    ctx: ptr::null_mut(),
-                    device: ptr::null_mut(),
-                    frames: ptr::null_mut(),
-                    width: w,
-                    height: h,
-                    base_ns: None,
-                    kind,
-                    name,
-                    gop: gop_frames.max(1) as i64,
-                    sent: 0,
-                    bgra,
-                };
-                match unsafe { enc.try_open(fps as i32, bitrate_kbps as i64, gop_frames as i32) } {
+                let mut enc = Self::closed(kind, name, want, bgra);
+                match unsafe { enc.try_open(want) } {
                     Ok(()) => {
                         tracing::info!(encoder = name, bgra, "video encoder opened");
                         return Ok(enc);
@@ -93,35 +78,62 @@ impl Encoder {
         Err(last_err)
     }
 
-    /// Which encoder backend actually opened.
+    fn closed(kind: EncoderKind, name: &'static str, want: Wanted, bgra: bool) -> Self {
+        Self {
+            ctx: ptr::null_mut(),
+            device: ptr::null_mut(),
+            frames: ptr::null_mut(),
+            width: want.width as i32,
+            height: want.height as i32,
+            base_ns: None,
+            kind,
+            name,
+            key_every_us: key_every_us(want.gop_frames, want.fps),
+            last_key_us: None,
+            bgra,
+        }
+    }
+
+    /// Whether the frame at `pts_us` should start afresh. Counted in time, not
+    /// frames, so clips can still be cut anywhere when frames are far apart.
+    fn key_due(&mut self, pts_us: i64) -> bool {
+        let due = self
+            .last_key_us
+            .is_none_or(|last| pts_us - last >= self.key_every_us);
+        if due {
+            self.last_key_us = Some(pts_us);
+        }
+        due
+    }
+
     pub fn kind(&self) -> EncoderKind {
         self.kind
     }
 
-    /// FFmpeg codec name of the opened encoder (e.g. `h264_nvenc`).
     pub fn name(&self) -> &'static str {
         self.name
     }
 
-    /// Whether frames must be pushed with `push_bgra` (GPU colour conversion)
-    /// rather than `push_nv12`.
     pub fn takes_bgra(&self) -> bool {
         self.bgra
     }
 }
 
 impl Encoder {
-    /// Setup before the codec opens: for VA-API, the device and surface pool.
-    /// Other candidates simply fail to open if the hardware is absent.
-    unsafe fn try_open(&mut self, fps: i32, bitrate: i64, gop: i32) -> Result<()> {
+    unsafe fn try_open(&mut self, want: Wanted) -> Result<()> {
         if self.kind == EncoderKind::Vaapi {
             self.device = hw::create_vaapi_device()?;
             self.frames = hw::create_hw_frames_ctx(self.device, self.width, self.height)?;
         }
-        self.open(fps, bitrate, gop)
+        self.open(want)
     }
 
-    unsafe fn open(&mut self, fps: i32, bitrate: i64, gop: i32) -> Result<()> {
+    unsafe fn open(&mut self, want: Wanted) -> Result<()> {
+        let (fps, bitrate, gop) = (
+            want.fps as i32,
+            i64::from(want.bitrate_kbps),
+            want.gop_frames as i32,
+        );
         let cname = CString::new(self.name).unwrap();
         let codec = ffi::avcodec_find_encoder_by_name(cname.as_ptr());
         if codec.is_null() {
@@ -149,6 +161,10 @@ impl Encoder {
         } else {
             ffi::AVPixelFormat::AV_PIX_FMT_VAAPI
         };
+        if want.codec == Codec::Hevc {
+            // The tag players outside ffmpeg expect in an MP4.
+            c.codec_tag = u32::from_le_bytes(*b"hvc1");
+        }
         c.bit_rate = bitrate * 1000;
         c.gop_size = gop;
         c.max_b_frames = 0;
@@ -156,12 +172,8 @@ impl Encoder {
             c.hw_frames_ctx = ffi::av_buffer_ref(self.frames);
         }
         c.flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-        // Constrain the rate so the ring buffer's byte budget (sized from the
-        // configured bitrate) actually holds N seconds.
         c.rc_max_rate = bitrate * 1000;
         c.rc_buffer_size = (bitrate * 1000) as i32;
-        // Tag the stream BT.709 / limited range to match the converter, so
-        // players don't guess (and shift colours).
         c.colorspace = ffi::AVColorSpace::AVCOL_SPC_BT709;
         c.color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
         c.color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
@@ -183,21 +195,17 @@ impl Encoder {
     }
 }
 
-/// Encoders that can take BGRA frames and convert on the GPU.
 fn bgra_capable(kind: EncoderKind) -> bool {
     kind == EncoderKind::Nvenc
 }
 
 fn bgra_format(kind: EncoderKind) -> ffi::AVPixelFormat {
     match kind {
-        // NVENC wants the padded-alpha variant; AMF and QSV take straight BGRA.
         EncoderKind::Nvenc => ffi::AVPixelFormat::AV_PIX_FMT_BGR0,
         _ => ffi::AVPixelFormat::AV_PIX_FMT_BGRA,
     }
 }
 
-/// Low-latency, constant-ish-rate settings per encoder. Replay capture wants the
-/// encoder to keep up in real time and never stall the pipeline.
 fn encoder_options(kind: EncoderKind, name: &str) -> &'static [(&'static str, &'static str)] {
     match kind {
         EncoderKind::Nvenc => &[
@@ -223,16 +231,12 @@ fn encoder_options(kind: EncoderKind, name: &str) -> &'static [(&'static str, &'
 }
 
 impl Encoder {
-    /// Encode one packed NV12 frame stamped with a monotonic nanosecond time.
-    /// Returns any packets that became ready (usually one, sometimes zero).
     pub fn push_nv12(&mut self, nv12: &[u8], pts_nanos: i64) -> Result<Vec<EncodedPacket>> {
         let base = *self.base_ns.get_or_insert(pts_nanos);
         let pts_us = (pts_nanos - base) / (1_000_000_000 / TIMEBASE_HZ);
         unsafe { self.upload(nv12, pts_us) }
     }
 
-    /// Encode one BGRA frame (rows `stride` bytes apart) when the encoder was
-    /// opened for GPU colour conversion.
     pub fn push_bgra(
         &mut self,
         bgra: &[u8],
@@ -265,10 +269,9 @@ impl Encoder {
                     w * 4,
                 );
             }
-            if self.sent % self.gop == 0 {
+            if self.key_due(pts) {
                 (*frame).pict_type = ffi::AVPictureType::AV_PICTURE_TYPE_I;
             }
-            self.sent += 1;
             (*frame).pts = pts;
             let rc = ffi::avcodec_send_frame(self.ctx, frame);
             ffi::av_frame_free(&mut frame);
@@ -337,14 +340,9 @@ impl Encoder {
             h / 2,
         );
         if self.frames.is_null() {
-            // Software-memory path (Windows): the encoder takes NV12 directly.
-            // Several hardware encoders (AMF in particular) ignore gop_size, which
-            // would leave one endless GOP the ring buffer can never trim, so ask
-            // for an IDR explicitly every `gop` frames.
-            if self.sent % self.gop == 0 {
+            if self.key_due(pts) {
                 (*sw).pict_type = ffi::AVPictureType::AV_PICTURE_TYPE_I;
             }
-            self.sent += 1;
             (*sw).pts = pts;
             let rc = ffi::avcodec_send_frame(self.ctx, sw);
             if rc < 0 {
@@ -379,6 +377,12 @@ impl Encoder {
     }
 }
 
+/// The time between keyframes, a little under so jitter never skips one.
+fn key_every_us(gop_frames: u32, fps: u32) -> i64 {
+    let fps = i64::from(fps.max(1));
+    i64::from(gop_frames.max(1)) * TIMEBASE_HZ / fps - TIMEBASE_HZ / (2 * fps)
+}
+
 unsafe fn copy_plane(dst: *mut u8, dst_stride: usize, src: &[u8], w: usize, rows: usize) {
     for row in 0..rows {
         ptr::copy_nonoverlapping(src[row * w..].as_ptr(), dst.add(row * dst_stride), w);
@@ -390,6 +394,7 @@ const AVERROR_EAGAIN: i32 = -11;
 impl Encoder {
     unsafe fn drain(&mut self) -> Result<Vec<EncodedPacket>> {
         let mut out = Vec::new();
+        let base = self.base_ns.unwrap_or(0);
         let mut pkt = ffi::av_packet_alloc();
         loop {
             let rc = ffi::avcodec_receive_packet(self.ctx, pkt);
@@ -407,7 +412,7 @@ impl Encoder {
             let size = p.size as usize;
             let data = std::slice::from_raw_parts(p.data, size).to_vec();
             out.push(EncodedPacket {
-                timestamp: Timestamp::from_nanos(p.pts * 1000),
+                timestamp: Timestamp::from_nanos(base + p.pts * 1000),
                 duration: p.duration * 1000,
                 keyframe: p.flags & ffi::AV_PKT_FLAG_KEY != 0,
                 data,
@@ -439,13 +444,8 @@ impl Drop for Encoder {
     }
 }
 
-/// An owned snapshot of the encoder's codec parameters (dimensions + SPS/PPS
-/// extradata). Lets a muxer be built on a save thread without touching the live
-/// encoder. Safe to send across threads: it is plain owned data with no aliasing.
 pub struct CodecParams(*mut ffi::AVCodecParameters);
 
-// Send + Sync: after creation the AVCodecParameters is immutable; the muxer only
-// reads it (avcodec_parameters_copy), so sharing a reference across threads is safe.
 unsafe impl Send for CodecParams {}
 unsafe impl Sync for CodecParams {}
 
@@ -454,8 +454,6 @@ impl CodecParams {
         self.0
     }
 
-    /// Snapshot the codec parameters (dimensions/format + extradata) of any open
-    /// encoder context.
     pub(crate) fn from_context(ctx: *mut ffi::AVCodecContext) -> Result<Self> {
         unsafe {
             let p = ffi::avcodec_parameters_alloc();
@@ -486,5 +484,45 @@ impl Drop for CodecParams {
 impl Encoder {
     pub fn codec_params(&self) -> Result<CodecParams> {
         CodecParams::from_context(self.ctx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// H.265 runs on the graphics card or not at all, so a machine without one
+    /// that can encode it (CI) skips this.
+    #[test]
+    fn hevc_encodes_on_the_graphics_card_when_there_is_one() {
+        let want = Wanted {
+            codec: Codec::Hevc,
+            width: 320,
+            height: 240,
+            fps: 30,
+            bitrate_kbps: 2_000,
+            gop_frames: 30,
+        };
+        let mut enc = match Encoder::in_memory(want, false) {
+            Ok(e) => e,
+            Err(Error::NoEncoder { .. }) | Err(Error::Av { .. }) => return,
+            Err(e) => panic!("{e}"),
+        };
+        assert_ne!(enc.kind(), EncoderKind::Software);
+        eprintln!("hevc on {}", enc.name());
+        let (w, h) = (320usize, 240usize);
+        let mut packets = Vec::new();
+        for i in 0..30i64 {
+            let mut nv12 = vec![16u8; w * h * 3 / 2];
+            for (k, px) in nv12[..w * h].iter_mut().enumerate() {
+                *px = ((k as i64 + i * 7) % 220 + 16) as u8;
+            }
+            packets.extend(enc.push_nv12(&nv12, i * 33_333_333).unwrap());
+        }
+        packets.extend(enc.flush().unwrap());
+        assert!(packets.len() >= 25, "{} packets", packets.len());
+        assert!(packets[0].keyframe);
+        let params = enc.codec_params().unwrap();
+        assert!(unsafe { (*params.as_ptr()).extradata_size } > 0);
     }
 }

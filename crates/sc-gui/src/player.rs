@@ -1,32 +1,35 @@
-//! A small in-app video player: picture drawn as an egui texture, sound played
-//! through the default output device. Sound is the clock when there is any, so
-//! picture and voice stay together; with no sound (or no output device, or a
-//! device that stalls) a wall clock drives the picture.
-//!
-//! Seeking restarts the decoders at the new position. That is quick enough for
-//! short clips and keeps the decode threads simple. Clips saved with separate
-//! audio tracks (game and microphone) have every track mixed for playback.
-
-use crate::theme::{icon, pal_ui};
+use crate::theme::pal_ui;
 use crate::widgets;
 use crossbeam_channel::{Receiver, TryRecvError};
-use egui::{pos2, vec2, Align2, FontId, Key, Rect, Rounding, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Rect, Rounding, Sense, Ui};
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
-use sc_ffmpeg::{MediaInfo, VideoFrame, AUDIO_RATE};
+use sc_ffmpeg::{MediaInfo, Stretcher, VideoFrame, AUDIO_RATE};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Widest picture the decoder produces.
 const MAX_WIDTH: u32 = 960;
-/// The output device asks for samples a little before it plays them, so the
-/// count of samples handed over runs ahead of what is audible. Subtract it.
 const AUDIO_LAG: f64 = 0.09;
-/// Seconds skipped by the arrow keys.
-const SKIP: f64 = 5.0;
+const PREVIEW_HEIGHT: f32 = 330.0;
 
-/// One decoded audio track being read by the output device.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct View {
+    pub turn: u16,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub dim: f32,
+}
+
+fn audio_plan(secs: f64, shift: f64) -> (f64, usize) {
+    let from = secs - shift;
+    if from >= 0.0 {
+        (from, 0)
+    } else {
+        (0.0, (-from * AUDIO_RATE as f64) as usize * 2)
+    }
+}
+
 struct Track {
     rx: Receiver<Vec<f32>>,
     buf: Vec<f32>,
@@ -34,16 +37,70 @@ struct Track {
     ended: bool,
 }
 
-/// Mixes the decoded tracks for the output device and counts what it played.
+/// The speed the preview's sound is playing at, shared with the audio thread.
+#[derive(Clone)]
+struct Speed(Arc<AtomicU64>);
+
+impl Speed {
+    fn new(rate: f64) -> Self {
+        Self(Arc::new(AtomicU64::new(rate.to_bits())))
+    }
+    fn set(&self, rate: f64) {
+        self.0.store(rate.to_bits(), Ordering::Relaxed);
+    }
+    fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 struct Mix {
+    /// Silence, in samples, still to go in front of the sound.
+    lead: usize,
     tracks: Vec<Track>,
+    speed: Speed,
+    stretch: Stretcher,
+    out: Vec<f32>,
+    at: usize,
+    /// Samples of the file that each sample in `out` stands for.
+    step: f64,
+    owed: f64,
+    ended: bool,
+    /// Frames of silence added behind the end.
+    padding: f64,
     played: Arc<AtomicU64>,
     done: Arc<AtomicBool>,
 }
 
-impl Iterator for Mix {
-    type Item = f32;
-    fn next(&mut self) -> Option<f32> {
+impl Mix {
+    fn new(
+        lead: usize,
+        tracks: Vec<Track>,
+        speed: Speed,
+        played: Arc<AtomicU64>,
+        done: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            lead,
+            tracks,
+            speed,
+            stretch: Stretcher::default(),
+            out: Vec::new(),
+            at: 0,
+            step: 1.0,
+            owed: 0.0,
+            ended: false,
+            padding: 0.0,
+            played,
+            done,
+        }
+    }
+
+    /// The next sample of the file's sound, every track added together.
+    fn source(&mut self) -> Option<f32> {
+        if self.lead > 0 {
+            self.lead -= 1;
+            return Some(0.0);
+        }
         let mut sum = 0.0;
         let mut alive = false;
         for t in &mut self.tracks {
@@ -56,7 +113,6 @@ impl Iterator for Mix {
                         t.buf = chunk;
                         t.i = 0;
                     }
-                    // Decoder is behind: this track is silent for now.
                     Err(TryRecvError::Empty) => {
                         alive = true;
                         continue;
@@ -71,12 +127,71 @@ impl Iterator for Mix {
             sum += t.buf.get(t.i).copied().unwrap_or(0.0);
             t.i += 1;
         }
-        if !alive {
+        alive.then(|| sum.clamp(-1.0, 1.0))
+    }
+
+    /// Makes the next piece of output, keeping the pitch whatever the speed.
+    fn refill(&mut self) -> bool {
+        let speed = self.speed.get();
+        loop {
+            if self.ended && self.stretch.left() - self.padding < 0.5 {
+                return false;
+            }
+            if let Some((mut piece, frames)) = self.stretch.pull(speed) {
+                if self.ended {
+                    // Only as much as the real sound covers, not the padding.
+                    let real = (self.stretch.left() - self.padding + frames).max(0.0);
+                    if real < frames {
+                        piece.truncate((real / speed).round() as usize * 2);
+                    }
+                }
+                if piece.is_empty() {
+                    return false;
+                }
+                self.out = piece;
+                self.at = 0;
+                self.step = speed;
+                return true;
+            }
+            let mut more = Vec::with_capacity(self.stretch.wanted() * 2);
+            while !self.ended && more.len() < self.stretch.wanted() * 2 {
+                match (self.source(), self.source()) {
+                    (Some(l), Some(r)) => more.extend([l, r]),
+                    _ => self.ended = true,
+                }
+            }
+            self.stretch.push(&more);
+            if self.ended {
+                self.pad();
+            }
+        }
+    }
+
+    /// Silence behind the end, so the last of the sound can be worked through.
+    fn pad(&mut self) {
+        let short = self.stretch.wanted() * 2;
+        if short > 0 {
+            let before = self.stretch.left();
+            self.stretch.push(&vec![0.0; short]);
+            self.padding += self.stretch.left() - before;
+        }
+    }
+}
+
+impl Iterator for Mix {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.at >= self.out.len() && !self.refill() {
             self.done.store(true, Ordering::Relaxed);
             return None;
         }
-        self.played.fetch_add(1, Ordering::Relaxed);
-        Some(sum.clamp(-1.0, 1.0))
+        let v = self.out[self.at];
+        self.at += 1;
+        self.owed += self.step;
+        let whole = self.owed.floor();
+        self.owed -= whole;
+        self.played.fetch_add(whole as u64, Ordering::Relaxed);
+        Some(v.clamp(-1.0, 1.0))
     }
 }
 
@@ -95,19 +210,16 @@ impl Source for Mix {
     }
 }
 
-/// One start of the decoders; dropping it stops them.
 struct Run {
     stop: Arc<AtomicBool>,
     video: Receiver<VideoFrame>,
     sink: Option<Sink>,
+    speed: Speed,
     played: Arc<AtomicU64>,
     audio_done: Arc<AtomicBool>,
-    /// Where in the clip this run began, in seconds.
     from: f64,
     began: Instant,
-    /// Pictures shown by this run, to tell "ended" from "failed to decode".
     shown: u32,
-    /// Last sample count seen and when it last changed (detects a stalled device).
     last_played: u64,
     last_change: Instant,
 }
@@ -124,30 +236,24 @@ impl Drop for Run {
 pub struct Player {
     path: PathBuf,
     info: Result<MediaInfo, String>,
-    /// Set when decoding fails part-way.
     failed: Option<String>,
-    /// Current position in seconds.
     pos: f64,
     playing: bool,
-    muted: bool,
+    gain: f32,
     run: Option<Run>,
-    /// Next decoded picture that isn't due yet.
     pending: Option<VideoFrame>,
     tex: Option<egui::TextureHandle>,
     last_tick: Instant,
-    /// Show the first picture of a paused seek even though no time passes.
     want_still: bool,
-    /// Fraction being dragged to on the bar (applied on release).
-    scrub: Option<f64>,
     out: Option<(OutputStream, OutputStreamHandle)>,
-    /// Only this part of the clip plays (and loops), as in the trim view.
-    range: Option<(f64, f64)>,
-    /// A paused seek waiting for a handle to stop moving, and when it was asked.
-    focus: Option<(f64, Instant)>,
+    segments: Vec<(f64, f64, f64)>,
+    rate: f64,
+    audio_shift: f64,
+    want_shift: f64,
+    shift_since: Option<Instant>,
 }
 
 impl Player {
-    /// Open `path` showing the picture at `at` seconds, paused.
     pub fn open_paused(path: &Path, at: f64) -> Self {
         let mut p = Self::open(path);
         if p.info.is_ok() {
@@ -156,19 +262,59 @@ impl Player {
         p
     }
 
-    /// Limit playback to `start..end` seconds. Playing loops inside it.
-    pub fn set_range(&mut self, start: f64, end: f64) {
-        self.range = Some((start, end.max(start + 0.1)));
+    pub fn set_segments(&mut self, segments: Vec<(f64, f64, f64)>) {
+        self.segments = segments;
     }
 
-    /// Show the picture at `secs`, paused, once the caller stops asking for a moment
-    /// (so dragging a trim handle follows along without reopening the file per pixel).
-    pub fn focus(&mut self, secs: f64) {
-        self.pause();
-        self.focus = Some((secs, Instant::now()));
+    pub fn rate(&self) -> f64 {
+        self.rate
     }
 
-    /// Open `path` and start playing it from the beginning.
+    pub fn set_audio_shift(&mut self, secs: f64) {
+        if (secs - self.want_shift).abs() > 1e-6 {
+            self.want_shift = secs;
+            self.shift_since = Some(Instant::now());
+        }
+    }
+
+    fn apply_shift(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.shift_since else {
+            return;
+        };
+        if since.elapsed() < Duration::from_millis(140) {
+            ctx.request_repaint_after(Duration::from_millis(40));
+            return;
+        }
+        self.shift_since = None;
+        if (self.want_shift - self.audio_shift).abs() > 1e-6 {
+            self.audio_shift = self.want_shift;
+            let play = self.playing;
+            self.start_at(self.pos, play);
+        }
+    }
+
+    fn speed_at(&self, t: f64) -> f64 {
+        self.segments
+            .iter()
+            .find(|s| t >= s.0 && t < s.1 - 0.02)
+            .map(|s| s.2)
+            .unwrap_or(1.0)
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        self.rate = rate;
+        if let Some(r) = &self.run {
+            r.speed.set(rate);
+        }
+    }
+
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = gain.clamp(0.0, 2.0);
+        if let Some(s) = self.run.as_ref().and_then(|r| r.sink.as_ref()) {
+            s.set_volume(self.gain);
+        }
+    }
+
     pub fn open(path: &Path) -> Self {
         let info = sc_ffmpeg::media_info(path).map_err(|e| e.to_string());
         let mut p = Self {
@@ -177,16 +323,18 @@ impl Player {
             failed: None,
             pos: 0.0,
             playing: false,
-            muted: false,
+            gain: 1.0,
             run: None,
             pending: None,
             tex: None,
             last_tick: Instant::now(),
             want_still: false,
-            scrub: None,
             out: None,
-            range: None,
-            focus: None,
+            segments: Vec::new(),
+            rate: 1.0,
+            audio_shift: 0.0,
+            want_shift: 0.0,
+            shift_since: None,
         };
         if p.info.is_ok() {
             p.start_at(0.0, true);
@@ -194,25 +342,37 @@ impl Player {
         p
     }
 
-    fn duration(&self) -> f64 {
+    pub fn duration(&self) -> f64 {
         self.info.as_ref().map(|i| i.duration).unwrap_or(0.0)
     }
 
-    /// The part of the clip being played: the whole clip, or the trim selection.
-    fn span(&self) -> (f64, f64) {
-        match self.range {
-            Some((s, e)) => (s, e.min(self.duration().max(s + 0.1))),
-            None => (0.0, self.duration()),
-        }
+    pub fn size(&self) -> (u32, u32) {
+        self.info
+            .as_ref()
+            .map(|i| (i.width, i.height))
+            .unwrap_or((16, 9))
     }
 
-    /// Restart decoding at `secs`, playing or paused on the first picture.
+    pub fn position(&self) -> f64 {
+        self.pos
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub fn seek(&mut self, secs: f64) {
+        let play = self.playing;
+        self.start_at(secs, play);
+    }
+
     fn start_at(&mut self, secs: f64, play: bool) {
         self.run = None;
         self.pending = None;
         self.failed = None;
         let secs = secs.clamp(0.0, (self.duration() - 0.05).max(0.0));
         self.pos = secs;
+        self.rate = self.speed_at(secs);
         self.playing = play;
         self.want_still = !play;
         self.last_tick = Instant::now();
@@ -222,7 +382,9 @@ impl Player {
         let played = Arc::new(AtomicU64::new(0));
         let audio_done = Arc::new(AtomicBool::new(false));
         let tracks = self.info.as_ref().map(|i| i.audio_streams).unwrap_or(0);
+        let (audio_from, lead) = audio_plan(secs, self.audio_shift);
         let mut sink = None;
+        let speed = Speed::new(self.rate);
         if tracks > 0 {
             if self.out.is_none() {
                 self.out = OutputStream::try_default().ok();
@@ -232,31 +394,34 @@ impl Player {
                     if !play {
                         s.pause();
                     }
-                    s.set_volume(if self.muted { 0.0 } else { 1.0 });
-                    s.append(Mix {
-                        tracks: (0..tracks)
-                            .map(|n| Track {
-                                rx: sc_ffmpeg::spawn_audio(&self.path, secs, n, stop.clone()),
-                                buf: Vec::new(),
-                                i: 0,
-                                ended: false,
-                            })
-                            .collect(),
-                        played: played.clone(),
-                        done: audio_done.clone(),
-                    });
+                    s.set_volume(self.gain);
+                    let tracks = (0..tracks)
+                        .map(|n| Track {
+                            rx: sc_ffmpeg::spawn_audio(&self.path, audio_from, n, stop.clone()),
+                            buf: Vec::new(),
+                            i: 0,
+                            ended: false,
+                        })
+                        .collect();
+                    s.append(Mix::new(
+                        lead,
+                        tracks,
+                        speed.clone(),
+                        played.clone(),
+                        audio_done.clone(),
+                    ));
                     sink = Some(s);
                 }
             }
         }
         if sink.is_none() {
-            // Nothing will report audio progress, so the wall clock drives.
             audio_done.store(true, Ordering::Relaxed);
         }
         self.run = Some(Run {
             stop,
             video,
             sink,
+            speed,
             played,
             audio_done,
             from: secs,
@@ -267,7 +432,7 @@ impl Player {
         });
     }
 
-    fn pause(&mut self) {
+    pub fn pause(&mut self) {
         self.playing = false;
         if let Some(s) = self.run.as_ref().and_then(|r| r.sink.as_ref()) {
             s.pause();
@@ -275,10 +440,8 @@ impl Player {
     }
 
     fn resume(&mut self) {
-        let (lo, hi) = self.span();
-        let end = (hi - 0.1).max(lo);
-        if self.run.is_none() || self.pos >= end || self.pos < lo - 0.05 || self.failed.is_some() {
-            self.start_at(lo, true);
+        if self.run.is_none() || self.failed.is_some() {
+            self.start_at(self.pos, true);
             return;
         }
         self.playing = true;
@@ -300,39 +463,30 @@ impl Player {
         }
     }
 
-    fn skip(&mut self, secs: f64) {
-        let play = self.playing;
-        let (lo, hi) = self.span();
-        let to = (self.pos + secs).clamp(lo, (hi - 0.1).max(lo));
-        self.start_at(to, play);
-    }
-
-    fn set_muted(&mut self, m: bool) {
-        self.muted = m;
-        if let Some(s) = self.run.as_ref().and_then(|r| r.sink.as_ref()) {
-            s.set_volume(if m { 0.0 } else { 1.0 });
-        }
-    }
-
-    /// Advance the clock and pick the picture that should be showing.
     fn tick(&mut self, ctx: &egui::Context) {
+        self.apply_shift(ctx);
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f64().min(0.25);
         self.last_tick = now;
-        // A handle that has stopped moving: show the picture it points at.
-        if let Some((t, at)) = self.focus {
-            if at.elapsed() >= Duration::from_millis(90) {
-                self.focus = None;
-                self.start_at(t, false);
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(30));
+        let looping = !self.segments.is_empty();
+        if self.playing && looping {
+            let inside = self
+                .segments
+                .iter()
+                .any(|s| self.pos >= s.0 && self.pos < s.1 - 0.02);
+            if !inside {
+                let to = self
+                    .segments
+                    .iter()
+                    .map(|s| s.0)
+                    .find(|s| *s > self.pos)
+                    .unwrap_or(self.segments[0].0);
+                self.start_at(to, true);
             }
         }
-        let (lo, hi) = self.span();
-        let looping = self.range.is_some();
-        // Reached the end of the selection: go round again.
-        if self.playing && self.focus.is_none() && self.pos >= hi - 0.02 && looping {
-            self.start_at(lo, true);
+        let want = self.speed_at(self.pos);
+        if (want - self.rate).abs() > 1e-6 {
+            self.set_rate(want);
         }
         let Some(run) = self.run.as_mut() else {
             return;
@@ -344,20 +498,17 @@ impl Player {
                 run.last_played = played;
                 run.last_change = now;
             }
-            // A device that stopped taking samples must not freeze the picture.
             let stalled = now.duration_since(run.last_change) > Duration::from_millis(700);
             let audio_live = !run.audio_done.load(Ordering::Relaxed) && !stalled;
             if audio_live && played > 0 {
                 let t = run.from + played as f64 / (2.0 * AUDIO_RATE as f64) - AUDIO_LAG;
                 self.pos = self.pos.max(t);
             } else if audio_live && run.began.elapsed() < Duration::from_millis(1500) {
-                // Waiting for the first sound; hold the picture.
             } else {
-                self.pos += dt;
+                self.pos += dt * self.rate;
             }
         }
 
-        // Latest picture whose time has come (or the first one after a paused seek).
         let mut show: Option<VideoFrame> = None;
         let mut closed = false;
         loop {
@@ -395,13 +546,11 @@ impl Player {
         }
         if closed && self.pending.is_none() {
             if run.shown == 0 {
-                // The decoder gave up before producing a single picture.
                 self.failed = Some("this clip could not be decoded".into());
                 self.pause();
             } else if self.playing {
-                // End of the clip (or of its last picture).
                 if looping {
-                    self.pos = self.pos.max(hi);
+                    self.pos = self.pos.max(self.duration());
                 } else {
                     self.pos = self.duration();
                     self.pause();
@@ -413,160 +562,293 @@ impl Player {
         }
     }
 
-    /// Space plays or pauses, the arrow keys skip, as long as no text box has focus.
-    fn keys(&mut self, ui: &Ui) {
-        let ctx = ui.ctx();
-        if ctx.memory(|m| m.focused().is_some()) {
-            return;
-        }
-        let (space, left, right) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::Space),
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::ArrowRight),
-            )
-        });
-        if space {
-            self.toggle();
-        }
-        if left {
-            self.skip(-SKIP);
-        }
-        if right {
-            self.skip(SKIP);
-        }
-    }
-
-    /// Draw the picture and its controls.
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn frame(&mut self, ui: &mut Ui, view: View) -> Option<(Rect, egui::Response)> {
         let p = pal_ui(ui);
         if let Err(e) = &self.info {
             widgets::notice(ui, p.red, &format!("Couldn’t open this clip: {e}"));
-            return;
+            return None;
         }
-        self.keys(ui);
         self.tick(ui.ctx());
 
-        let (iw, ih) = self
-            .info
-            .as_ref()
-            .map(|i| (i.width.max(1) as f32, i.height.max(1) as f32))
-            .unwrap_or((16.0, 9.0));
-        let w = ui.available_width().min(640.0);
-        let size = vec2(w, (w * ih / iw).round().min(420.0));
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let (iw, ih) = self.size();
+        let (iw, ih) = if view.turn % 180 == 90 {
+            (ih as f32, iw as f32)
+        } else {
+            (iw.max(1) as f32, ih.max(1) as f32)
+        };
+        let avail = ui.available_width();
+        let w = avail.min(PREVIEW_HEIGHT * iw / ih).min(820.0);
+        let size = vec2(w, (w * ih / iw).round());
+        let pad = ((avail - w) / 2.0).max(0.0);
+        let mut out = None;
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+            self.paint(ui, rect, view);
+            out = Some((rect, resp));
+        });
+        out
+    }
+
+    fn paint(&self, ui: &Ui, rect: Rect, view: View) {
+        let p = pal_ui(ui);
         ui.painter()
             .rect_filled(rect, Rounding::same(10.0), egui::Color32::BLACK);
-        match &self.tex {
-            Some(tex) => {
-                egui::Image::new(egui::load::SizedTexture::new(tex.id(), size))
-                    .fit_to_exact_size(size)
-                    .rounding(Rounding::same(10.0))
-                    .paint_at(ui, rect);
-            }
-            None => {
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    self.failed.as_deref().unwrap_or("Loading\u{2026}"),
-                    FontId::new(12.0, egui::FontFamily::Proportional),
-                    p.text_3,
-                );
-            }
-        }
-        if resp.clicked() {
-            self.toggle();
-        }
-
-        ui.add_space(8.0);
-        let (lo, hi) = self.span();
-        let dur = (hi - lo).max(0.001);
-        let mut seek_to = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let (g, tip) = if self.playing {
-                (icon::PAUSE, "Pause (Space)")
-            } else {
-                (icon::PLAY, "Play (Space)")
-            };
-            if widgets::icon_button(ui, g, tip, tip, false).clicked() {
-                self.toggle();
-            }
-            let shown = self
-                .scrub
-                .map(|f| f * dur)
-                .unwrap_or(self.pos - lo)
-                .clamp(0.0, dur);
-            ui.label(
-                egui::RichText::new(format!("{} / {}", clock(shown), clock(dur)))
-                    .size(12.0)
-                    .color(p.text_2),
+        let Some(tex) = &self.tex else {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                self.failed.as_deref().unwrap_or("Loading\u{2026}"),
+                egui::FontId::new(12.0, egui::FontFamily::Proportional),
+                p.text_3,
             );
-            let bar_w = (ui.available_width() - 44.0).max(60.0);
-            if let Some(f) = bar(ui, bar_w, shown / dur, &mut self.scrub) {
-                seek_to = Some(lo + f * dur);
-            }
-            let (g, tip) = if self.muted {
-                (icon::MUTE, "Unmute")
-            } else {
-                (icon::VOLUME, "Mute")
+            return;
+        };
+        let swapped = view.turn % 180 == 90;
+        let upright = if swapped {
+            Rect::from_center_size(rect.center(), vec2(rect.height(), rect.width()))
+        } else {
+            rect
+        };
+        let (u0, u1) = if view.flip_h { (1.0, 0.0) } else { (0.0, 1.0) };
+        let (v0, v1) = if view.flip_v { (1.0, 0.0) } else { (0.0, 1.0) };
+        let mut img = egui::Image::new(egui::load::SizedTexture::new(tex.id(), upright.size()))
+            .fit_to_exact_size(upright.size())
+            .uv(Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)));
+        if view.turn == 0 {
+            img = img.rounding(Rounding::same(10.0));
+        } else {
+            img = img.rotate((view.turn as f32).to_radians(), vec2(0.5, 0.5));
+        }
+        img.paint_at(ui, upright);
+        if view.dim > 0.004 {
+            ui.painter().rect_filled(
+                rect,
+                Rounding::same(10.0),
+                egui::Color32::from_black_alpha((view.dim.clamp(0.0, 1.0) * 255.0).round() as u8),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_ffmpeg::sample::make_clip;
+
+    fn clip(name: &str, secs: u32) -> Option<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("sc-player-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        make_clip(&path, secs, 320, 180, false).then_some(path)
+    }
+
+    fn play_for(p: &mut Player, ctx: &egui::Context, secs: f64) {
+        let end = Instant::now() + Duration::from_secs_f64(secs);
+        while Instant::now() < end {
+            p.tick(ctx);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn started(path: &Path, segments: Vec<(f64, f64, f64)>) -> Player {
+        let mut p = Player::open_paused(path, 0.0);
+        p.set_segments(segments);
+        p.toggle();
+        p
+    }
+
+    #[test]
+    fn the_sound_starts_earlier_or_later_in_the_file_by_the_shift() {
+        assert_eq!(audio_plan(10.0, 0.0), (10.0, 0));
+        assert_eq!(audio_plan(10.0, 0.5), (9.5, 0));
+        assert_eq!(audio_plan(10.0, -0.5), (10.5, 0));
+    }
+
+    #[test]
+    fn a_later_sound_near_the_start_is_preceded_by_silence() {
+        let (from, lead) = audio_plan(0.2, 0.5);
+        assert_eq!(from, 0.0);
+        assert_eq!(lead, (0.3 * AUDIO_RATE as f64) as usize * 2);
+        assert_eq!(
+            audio_plan(0.0, 0.25).1,
+            (0.25 * AUDIO_RATE as f64) as usize * 2
+        );
+    }
+
+    #[test]
+    fn the_silence_in_front_counts_toward_the_playback_clock() {
+        let (tx, rx) = crossbeam_channel::bounded::<Vec<f32>>(1);
+        drop(tx);
+        let played = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let track = Track {
+            rx,
+            buf: Vec::new(),
+            i: 0,
+            ended: false,
+        };
+        let mix = Mix::new(
+            6,
+            vec![track],
+            Speed::new(1.0),
+            played.clone(),
+            done.clone(),
+        );
+        let all: Vec<f32> = mix.collect();
+        assert_eq!(all, vec![0.0; 6]);
+        assert_eq!(played.load(Ordering::Relaxed), 6);
+        assert!(done.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn faster_sound_is_shorter_but_the_clock_covers_the_whole_file() {
+        for speed in [0.5, 1.0, 2.0] {
+            let (tx, rx) = crossbeam_channel::bounded::<Vec<f32>>(1);
+            tx.send(vec![0.25f32; AUDIO_RATE as usize * 2]).unwrap();
+            drop(tx);
+            let played = Arc::new(AtomicU64::new(0));
+            let track = Track {
+                rx,
+                buf: Vec::new(),
+                i: 0,
+                ended: false,
             };
-            if widgets::icon_button(ui, g, tip, tip, false).clicked() {
-                let m = !self.muted;
-                self.set_muted(m);
-            }
-        });
-        if let Some(t) = seek_to {
-            let play = self.playing;
-            self.start_at(t, play);
+            let mix = Mix::new(
+                0,
+                vec![track],
+                Speed::new(speed),
+                played.clone(),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let out = mix.count() as f64;
+            let file = AUDIO_RATE as f64 * 2.0;
+            assert!((out - file / speed).abs() < 64.0, "{speed}: {out}");
+            let clock = played.load(Ordering::Relaxed) as f64;
+            assert!((clock - file).abs() < 128.0, "{speed}: {clock}");
         }
     }
-}
 
-fn clock(secs: f64) -> String {
-    let s = secs.max(0.0);
-    format!("{}:{:04.1}", (s / 60.0) as u32, s % 60.0)
-}
+    #[test]
+    fn dragging_the_shift_restarts_the_sound_once_it_settles() {
+        let Some(path) = clip("shift", 6) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = Player::open_paused(&path, 1.0);
+        p.set_segments(vec![(0.0, 6.0, 1.0)]);
+        for ms in [10.0, 20.0, 30.0, 40.0] {
+            p.set_audio_shift(ms / 1000.0);
+            p.tick(&ctx);
+        }
+        assert_eq!(p.audio_shift, 0.0, "still being dragged");
+        std::thread::sleep(Duration::from_millis(200));
+        p.tick(&ctx);
+        assert!((p.audio_shift - 0.04).abs() < 1e-9);
+        assert!(p.shift_since.is_none());
+        assert!((p.position() - 1.0).abs() < 0.05);
+    }
 
-/// A thin seek bar. Dragging only moves the handle; the seek happens when the
-/// mouse is released (returns the fraction 0..1 then).
-fn bar(ui: &mut Ui, width: f32, frac: f64, scrub: &mut Option<f64>) -> Option<f64> {
-    let p = pal_ui(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
-    let track = Rect::from_min_max(
-        pos2(rect.left(), rect.center().y - 2.5),
-        pos2(rect.right(), rect.center().y + 2.5),
-    );
-    let at = |x: f32| ((x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64;
-    let mut out = None;
-    if resp.dragged() || resp.drag_started() {
-        if let Some(pt) = resp.interact_pointer_pos() {
-            *scrub = Some(at(pt.x));
-        }
+    #[test]
+    fn normal_playback_follows_the_clock() {
+        let Some(path) = clip("normal", 8) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = started(&path, vec![(0.0, 8.0, 1.0)]);
+        play_for(&mut p, &ctx, 1.0);
+        assert!(p.is_playing());
+        assert!(
+            p.position() > 0.8 && p.position() < 1.35,
+            "{}",
+            p.position()
+        );
+        assert_eq!(p.rate(), 1.0);
     }
-    if resp.drag_stopped() {
-        out = scrub.take();
-    } else if resp.clicked() {
-        if let Some(pt) = resp.interact_pointer_pos() {
-            *scrub = None;
-            out = Some(at(pt.x));
-        }
+
+    #[test]
+    fn a_fast_piece_plays_at_its_speed() {
+        let Some(path) = clip("fast", 8) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = started(&path, vec![(0.0, 8.0, 2.0)]);
+        play_for(&mut p, &ctx, 1.0);
+        assert_eq!(p.rate(), 2.0);
+        assert!(p.position() > 1.6 && p.position() < 2.7, "{}", p.position());
     }
-    let f = scrub.unwrap_or(frac).clamp(0.0, 1.0) as f32;
-    ui.painter()
-        .rect_filled(track, Rounding::same(3.0), p.card_hi);
-    let fill = Rect::from_min_max(
-        track.min,
-        pos2(track.left() + track.width() * f, track.max.y),
-    );
-    ui.painter()
-        .rect_filled(fill, Rounding::same(3.0), p.accent);
-    let c = pos2(track.left() + track.width() * f, rect.center().y);
-    ui.painter().circle_filled(c, 6.5, egui::Color32::WHITE);
-    ui.painter().circle_stroke(
-        c,
-        6.5,
-        Stroke::new(1.0_f32, egui::Color32::from_black_alpha(60)),
-    );
-    out
+
+    #[test]
+    fn a_slow_piece_plays_slower() {
+        let Some(path) = clip("slow", 8) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = started(&path, vec![(0.0, 8.0, 0.5)]);
+        play_for(&mut p, &ctx, 1.2);
+        assert_eq!(p.rate(), 0.5);
+        assert!(p.position() > 0.4 && p.position() < 0.8, "{}", p.position());
+    }
+
+    #[test]
+    fn the_speed_changes_when_playback_enters_another_piece() {
+        let Some(path) = clip("pieces", 8) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = started(&path, vec![(0.0, 1.0, 1.0), (1.0, 8.0, 4.0)]);
+        play_for(&mut p, &ctx, 0.5);
+        assert_eq!(p.rate(), 1.0);
+        play_for(&mut p, &ctx, 1.2);
+        assert_eq!(p.rate(), 4.0);
+        assert!(p.position() > 1.5, "{}", p.position());
+    }
+
+    #[test]
+    fn playback_jumps_over_a_cut() {
+        let Some(path) = clip("cut", 8) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = started(&path, vec![(0.0, 1.0, 1.0), (3.0, 4.0, 1.0)]);
+        play_for(&mut p, &ctx, 1.6);
+        assert!(
+            p.position() >= 3.0 && p.position() < 4.0,
+            "{}",
+            p.position()
+        );
+    }
+
+    #[test]
+    fn playback_loops_back_to_the_first_piece() {
+        let Some(path) = clip("loop", 8) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = started(&path, vec![(2.0, 3.0, 1.0)]);
+        play_for(&mut p, &ctx, 2.8);
+        assert!(p.is_playing());
+        assert!(
+            p.position() >= 2.0 && p.position() < 3.0,
+            "{}",
+            p.position()
+        );
+    }
+
+    #[test]
+    fn the_picture_shows_the_frame_at_the_playhead() {
+        let Some(path) = clip("frame", 6) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut p = Player::open_paused(&path, 0.0);
+        p.set_segments(vec![(0.0, 6.0, 1.0)]);
+        play_for(&mut p, &ctx, 0.6);
+        p.seek(4.0);
+        play_for(&mut p, &ctx, 0.8);
+        assert!(!p.is_playing());
+        assert!((p.position() - 4.0).abs() < 0.2, "{}", p.position());
+        assert!(p.tex.is_some());
+    }
 }

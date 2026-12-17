@@ -28,7 +28,6 @@ const LIBRARIES: &[&str] = &[
     "/bottles/bottles/",
 ];
 
-/// Folders inside those libraries that are a launcher's own program, not a game.
 const NOT_GAMES: &[&str] = &[
     "launcher",
     "steamlinuxruntime",
@@ -43,7 +42,6 @@ const NOT_GAMES: &[&str] = &[
     "runners",
 ];
 
-/// Well-known games by program name (lower case, no `.exe`), and the name to show.
 const KNOWN: &[(&str, &str)] = &[
     ("valorant-win64-shipping", "VALORANT"),
     ("league of legends", "League of Legends"),
@@ -84,8 +82,6 @@ const KNOWN: &[(&str, &str)] = &[
     ("marvel-win64-shipping", "Marvel Rivals"),
 ];
 
-/// Programs that are never a game, even in full screen (lower case, matched
-/// against the window class and the program name).
 const NEVER: &[&str] = &[
     "firefox",
     "librewolf",
@@ -203,6 +199,30 @@ pub fn detect(fg: &Foreground) -> Option<String> {
     None
 }
 
+/// `detect`, plus the programs the user has named as games. A name matches the
+/// program's file name or its window class, ignoring case.
+pub fn game_of(fg: &Foreground, extra: &[String]) -> Option<String> {
+    let file = fg
+        .exe
+        .as_deref()
+        .and_then(|e| e.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let named = extra.iter().any(|e| {
+        let e = e.trim();
+        !e.is_empty() && (e.eq_ignore_ascii_case(file) || e.eq_ignore_ascii_case(&fg.class))
+    });
+    if named {
+        let as_full = Foreground {
+            fullscreen: true,
+            ..fg.clone()
+        };
+        let fallback = if file.is_empty() { &fg.class } else { file };
+        return detect(&as_full).or_else(|| Some(tidy(&fallback.to_ascii_lowercase())));
+    }
+    detect(fg)
+}
+
 /// The game folder name if `exe` sits in a launcher's library, e.g.
 /// `.../steamapps/common/Counter-Strike 2/game/bin/linuxsteamrt64/cs2` is
 /// "Counter-Strike 2".
@@ -225,8 +245,6 @@ fn library_name(exe: &Path) -> Option<String> {
     None
 }
 
-/// A readable name from a program name: "some-game-win64-shipping" becomes
-/// "Some Game".
 fn tidy(stem: &str) -> String {
     let mut s = stem.to_string();
     for suffix in [
@@ -262,6 +280,7 @@ mod tests {
     fn fg(class: &str, exe: &str, fullscreen: bool) -> Foreground {
         Foreground {
             class: class.into(),
+            pid: None,
             exe: (!exe.is_empty()).then(|| PathBuf::from(exe)),
             fullscreen,
         }
@@ -338,6 +357,19 @@ mod tests {
             detect(&fg("somegame", "/opt/somegame", true)).as_deref(),
             Some("Somegame")
         );
+    }
+
+    #[test]
+    fn programs_named_by_the_user_count_as_games() {
+        let game = fg("my_game", "/home/me/Stuff/my_game", false);
+        assert!(game_of(&game, &[]).is_none());
+        assert_eq!(
+            game_of(&game, &["My_Game".to_string()]).as_deref(),
+            Some("My Game")
+        );
+        // By window class too, for games run through Wine with no useful path.
+        let wine = fg("mygame.exe", "/usr/bin/wine64-preloader", false);
+        assert!(game_of(&wine, &["mygame.exe".into()]).is_some());
         assert_eq!(tidy("my_cool-game_x64"), "My Cool Game");
     }
 
