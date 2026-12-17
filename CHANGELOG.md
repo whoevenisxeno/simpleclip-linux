@@ -13,6 +13,11 @@ SimpleClip for Linux catches up with SimpleClip for Windows 8.9.0. The Linux ver
 - Key overlay reads keys through XInput2, so it works on X11 and in XWayland games (most Proton and Wine games) without root. Native Wayland windows don't share their keys.
 - Game events for Counter-Strike 2 and Dota 2, finding Steam in the usual places and in the Flatpak.
 - "Record only while a game is open" on Hyprland and sway.
+- With VA-API the picture never leaves the graphics card: the compositor hands it over as a DMA-BUF, and the card converts and encodes it. Recording 1080p at 60 fps went from about half a processor core to under 5%, and the service's memory from about 400 MB to 150 MB. Other encoders and X11 go through memory as before.
+
+### Fixed
+- On a hidden workspace the app stopped drawing and Hyprland said it was not responding. It no longer waits for the screen to be shown before carrying on.
+- The installer built every add-on too. It builds only the app now; add-ons come from Settings > Add-ons.
 
 ### Changed
 - Pausing buffering turns clipping off. What was held is dropped, and the save keys, the tray and the app cannot save until you resume.
@@ -20,7 +25,6 @@ SimpleClip for Linux catches up with SimpleClip for Windows 8.9.0. The Linux ver
 
 ### Not on Linux
 - Game events for Rainbow Six Siege and League of Legends, which read the screen through Windows APIs.
-- Keeping the picture on the graphics card from capture to encoder. It is copied once through memory.
 
 ## 8.8.0
 

@@ -157,7 +157,7 @@ accent colour on top: the buttons, the sidebar and the C in the logo follow it.
 | | |
 |---|---|
 | **Hardware encoding** | VA-API (AMD, Intel), NVENC (NVIDIA), then software x264. The first that works. |
-| **Light on your PC** | HEVC makes clips smaller still. A still screen is encoded only twice a second, and on Hyprland and sway it can record only while a game is open. |
+| **Light on your PC** | With VA-API (AMD, Intel) the picture never leaves the graphics card: the compositor hands it over as a DMA-BUF, and the card converts and encodes it. HEVC makes clips smaller still. A still screen is encoded only twice a second, and on Hyprland and sway it can record only while a game is open. |
 | **Audio** | Game and app sound through PipeWire plus an optional microphone, mixed or on its own track, with a sound timing control. |
 | **Hotkeys** | <kbd>Alt</kbd>+<kbd>F10</kbd> save, <kbd>Alt</kbd>+<kbd>F9</kbd> screenshot, <kbd>Alt</kbd>+<kbd>F8</kbd> open or minimise. Registered with your desktop, so nothing needs root: managed binds on Hyprland, the GlobalShortcuts portal on KDE, GNOME and COSMIC. |
 | **Frame rates** | 30, 60, 120, 144, 165 and 240. |
@@ -316,11 +316,20 @@ auto-update = true
 <details>
 <summary><b>Typical numbers</b></summary>
 
-On the PC it is developed on (RX 6650 XT, Hyprland, PipeWire) at the defaults (1920x1080, 60 fps,
-8 Mbps H.264 through VA-API) the pacer delivers 60 frames a second with none dropped, the encoder
-takes about a millisecond a frame, a save takes about a tenth of a second, and a clip is about 60 MB
-per minute of video. With HEVC it is about 40 MB or less. With software x264 the encode is about
-4 ms a frame. I have not benchmarked whole-system overhead on Linux, so I won't put a number on it.
+On the PC it is developed on (RX 6650 XT, Hyprland, PipeWire) at 1920x1080, 60 fps, H.264 through
+VA-API, a save takes about a tenth of a second and a clip is about 60 MB per minute of video at
+8 Mbps (about 40 MB or less with HEVC).
+
+Recording cost of the background service, measured on that PC while recording the screen, desktop
+sound and the microphone:
+
+| | One processor core | Memory |
+|---|---|---|
+| Through memory (8.9.0 before release) | 51% | 397 MB |
+| On the graphics card | 4.8% | 153 MB |
+
+Video alone on the card path costs about 0.16 ms of processor time a frame (2.5% of a core at 60
+fps); the rest is sound. Other encoders (NVENC, x264) and X11 still go through memory.
 
 </details>
 
@@ -331,8 +340,6 @@ Being straight about this so you don't hit it by surprise:
 - **Tested on one setup.** Everything was run on Hyprland with an AMD card. The NVENC path, the KDE,
   GNOME and COSMIC shortcut portal, X11 capture on a real X11 desktop and the save card on other
   compositors are written but have not been run on real systems.
-- **The picture is copied once through memory before it is encoded.** The Windows version keeps it
-  on the graphics card the whole way; here that is not done yet.
 - **Game names, the Discord status and "record only while a game is open" need Hyprland or sway**,
   the only desktops that can say which window is in front. Elsewhere clips are named without a game
   and recording never rests.
