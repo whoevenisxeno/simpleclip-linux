@@ -1,0 +1,28 @@
+[package]
+name = "sc-events"
+version = "1.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sc-events"
+path = "src/main.rs"
+
+[dependencies]
+sc-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+interprocess.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_WinRT", "Win32_System_Diagnostics_ToolHelp", "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+winreg = "0.56.0"
+
+[dev-dependencies]
+png = "0.18.1"

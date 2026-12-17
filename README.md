@@ -1,187 +1,182 @@
-<p align="center"><img src="assets/icon-256.png" alt="SimpleClip" width="112"></p>
+<p align="center">
+  <img src="docs/screenshots/banner.png?v=3" alt="SimpleClip, instant replay for Windows. Why go extra, when you can go simple." width="100%">
+</p>
 
-# SimpleClip for Linux
+<p align="center">
+  <a href="https://github.com/whoevenisxeno/simpleclip-windows/releases/latest"><img src="https://img.shields.io/github/v/release/whoevenisxeno/simpleclip-windows?label=download&color=1f6bff&style=for-the-badge" alt="Download the latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-101013?style=for-the-badge" alt="Windows 10 and 11">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-101013?style=for-the-badge" alt="MIT licence"></a>
+</p>
 
-SimpleClip keeps the last 30 seconds (or 15 s, 45 s, 1 min, 2 min, 5 min) of your screen in memory. When
-something good happens you press a shortcut and those seconds are written to an MP4. There is no
-record button and nothing to start before you play.
+<p align="center">
+  SimpleClip keeps the last moments of your screen in memory.<br>
+  Something good happens, you press <kbd>Alt</kbd> + <kbd>F10</kbd>, and it is an MP4.<br>
+  No record button, no account, nothing uploaded.
+</p>
 
-This is the Linux version of [SimpleClip for Windows](https://github.com/whoevenisxeno/simpleclip-windows):
-the same app, the same look, the same features, on Wayland and PipeWire. A background service, a small
-app for browsing and trimming clips, and a command line. I'm not trying to replace ShadowPlay or Medal. I
-wanted something small that does one job and does not need an account.
+<p align="center">
+  <a href="#install"><b>Install</b></a> &nbsp;·&nbsp;
+  <a href="#what-you-get"><b>Features</b></a> &nbsp;·&nbsp;
+  <a href="#add-ons"><b>Add-ons</b></a> &nbsp;·&nbsp;
+  <a href="#build-from-source"><b>Build</b></a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md"><b>Changelog</b></a>
+</p>
 
-## What it does
+<br>
 
-- **Always-on replay buffer.** The screen through the desktop's ScreenCast portal and PipeWire, desktop
-  sound and an optional microphone through PipeWire, encoded on the GPU the whole time and kept in RAM.
-  Your desktop asks which screen to share once, then remembers.
-- **Shortcuts.** `Alt+F10` saves a clip, `Alt+F9` saves a screenshot, `Alt+F8` brings the SimpleClip
-  window up (press it again to put it away). All three can be changed in Settings. They are registered
-  with the compositor, so nothing needs root: managed binds on Hyprland, the GlobalShortcuts portal on
-  KDE and GNOME.
-- **Hardware encoding.** VA-API (AMD, Intel), then NVENC (NVIDIA), then software x264, and it uses the
-  first one that works.
-- **Audio.** Game and app sound, plus an optional microphone. The mic can be mixed into one track or
-  kept on its own track so you can edit your voice separately.
-- **Save card.** A small card slides in when a clip is saved, with its size, resolution, frame rate and
-  encoder, or a minimal one-line version if you prefer. You choose the corner (or the center), whether
-  it slides, and the sound (a camera shutter by default, or your own WAV file, or none).
-- **Discord status.** While SimpleClip is recording and you are in a game, your Discord profile shows
-  the game and how long you have been playing and clipping. Only games: a browser, the desktop or any
-  other program shows nothing. A game is recognised as a Steam game (including Proton), by its Heroic,
-  Lutris, GOG or itch folder, by being a well-known title, or by being full screen. It goes through the
-  Discord app on your PC, not over the network from SimpleClip, and it is on by default. Turn it off in
-  Settings > General.
-- **Clip gallery.** Previews, search, and grouping by game, date, folder or bookmark.
-- **Rename, folders, bookmarks, notes.** All inside the app. Bookmarks are labels you create and colour
-  yourself. Nothing is ever bookmarked automatically.
-- **Trim with a live player.** The player is built into the app. It plays and loops only the part you
-  selected, and follows the handles while you drag them, so you see the cut as you make it. Then either
-  keep the original and make a trimmed copy, or replace the original (it goes to the trash, not deleted
-  for good). Trimming copies the stream without re-encoding, so it is instant and lossless, but cuts
-  land on keyframes.
-- **Trimmed clips stay separate.** They get their own view and a small badge, and they are left out of
-  the normal clip list and the Recent row on Home.
-- **Share a clip.** "Copy file" puts the clip on the clipboard, so pasting into Discord or a chat
-  attaches it. "Compress for Discord" makes a smaller copy that fits 10, 25 or 50 MB, scaling the
-  picture down only as far as it must. The original stays.
-- **Presets.** Three built in (Balanced, Light, Sharp) and your own. A preset holds the frame rate,
-  quality, sound and replay length, and nothing about your devices, folders or theme.
-- **Themes.** Ten colour themes plus the default, which follows your desktop's light and dark setting.
-- **Frame rates** of 30, 60, 120, 144, 165 and 240.
-- **Tray icon, start at login, `sc` on your PATH.**
-- **Updates from inside the app.** SimpleClip checks GitHub for a newer release. When there is one, an
-  "Update available" button appears at the top right, shows the changelog, and swaps the programs in
-  place when you click Update now. You can turn the check off in Settings.
+<p align="center"><img src="docs/screenshots/home.png" alt="Home: how full the buffer is, the save button and recent clips" width="860"></p>
 
-## Screenshots
+## How it works
 
-<details>
-<summary><b>Show screenshots</b></summary>
+| 1. It runs quietly | 2. Something happens | 3. You have the clip |
+|---|---|---|
+| A small service holds the last 15 seconds to 5 minutes of your screen and sound, encoded on the GPU, in RAM. | Press <kbd>Alt</kbd> + <kbd>F10</kbd> in any game. Nothing had to be started first. | An MP4 lands in a folder for that game, and a card tells you it worked. |
 
-These come from the app's own test mode, using a throwaway library of generated sample footage.
+<p align="center"><img src="docs/screenshots/save-card.png" alt="The save card: detailed, minimal, and the one for a failed save" width="860"></p>
 
-![Home screen](docs/screenshots/home-dark.png)
+The mint tick means saved, the red cross means it did not work, and both sit on the same stacked
+frames as the logo. The card can go in any corner or the center, be one line, or be off. The save
+sound is a camera shutter, SimpleClip's own three rising notes, or your own WAV file.
 
-### Clips
+## What you get
 
-Grouped by game (the default):
+### A library that sorts itself
 
-![Clips grouped by game](docs/screenshots/clips-dark.png)
+Clips are grouped by game, date, folder or the bookmarks you make, with previews, lengths and
+search. Rename, move, bookmark and add notes without leaving the app.
 
-Grouped by bookmark:
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/clips.png" alt="Clips grouped by game"></td>
+    <td width="50%"><img src="docs/screenshots/details.png" alt="Details panel beside the gallery"></td>
+  </tr>
+  <tr>
+    <td align="center">Every clip, grouped by game</td>
+    <td align="center">Details open beside the gallery</td>
+  </tr>
+</table>
 
-![Clips grouped by bookmark](docs/screenshots/clips-bookmarks-dark.png)
+### A real editor, built in
 
-Grouped by folder:
+Split at the playhead, delete any piece, drag the edges, undo as far back as you like. Give each
+piece its own speed from 0.25x to 4x with the pitch kept, change volume, fade in and out, crop to
+16:9, 9:16, 1:1, 4:5, 21:9 or any shape, rotate and flip. The preview plays every change as you
+make it.
 
-![Clips grouped by folder](docs/screenshots/clips-folders-dark.png)
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/editor.png" alt="Editor with a split timeline and speed controls"></td>
+    <td width="50%"><img src="docs/screenshots/crop.png" alt="Editor cropping a clip to a square"></td>
+  </tr>
+  <tr>
+    <td align="center">Cut, split, speed up, slow down</td>
+    <td align="center">Reframe for any shape</td>
+  </tr>
+</table>
 
-Trimmed clips only:
+Save as a new clip, or replace the original (which goes to the Recycle Bin). Edits are re-encoded
+so cuts are frame accurate. A plain trim can also be done as an instant lossless cut.
 
-![Trimmed clips view](docs/screenshots/clips-trimmed-dark.png)
+### Made to be shared
 
-### Sharing
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/compress.png" alt="Compress for Discord dialog"></td>
+    <td width="50%" valign="middle">
+      <b>Compress for Discord</b> makes a copy that fits 8, 10, 20, 25, 50, 100 or 500 MB, or any
+      size from 1 to 500 MB, scaling down only as far as it must. Cap the resolution or frame rate,
+      or drop the sound, and see what you will get before you start.<br><br>
+      <b>Copy file</b> puts the clip on the clipboard, so pasting into a chat attaches it.<br><br>
+      Compressed and edited copies get their own sections, so they never clutter your clips.
+    </td>
+  </tr>
+</table>
 
-After saving a trim, SimpleClip asks what you want to do with it. You can turn the prompt off in
-Settings.
+### Yours to colour
 
-![Share prompt after a trim](docs/screenshots/share-prompt.png)
+Black by default, with **Auto** (follows Windows light and dark) and ten more themes. Add any
+accent colour on top: the buttons, the sidebar and the C in the logo follow it.
 
-Compressed copies are listed apart from your clips, next to the Trimmed ones:
+<p align="center"><img src="docs/screenshots/themes.png" alt="SimpleClip in black, light, a pink accent and the Sand theme" width="860"></p>
 
-![Compressed clips](docs/screenshots/clips-compressed.png)
+### Set it once
 
-### Clip details
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/setup.png" alt="Setup guide"></td>
+    <td width="33%"><img src="docs/screenshots/hotkeys.png" alt="Hotkey settings"></td>
+    <td width="33%"><img src="docs/screenshots/bookmarks.png" alt="Bookmark manager"></td>
+  </tr>
+  <tr>
+    <td align="center">A short setup guide</td>
+    <td align="center">Up to 12 shortcuts of your own</td>
+    <td align="center">Bookmarks you name and colour</td>
+  </tr>
+</table>
 
-Rename, move to a folder, add bookmarks, write a note. The buttons on the left include Copy file and
-Compress for Discord.
+### Everything else
 
-![Clip details](docs/screenshots/details-dark.png)
+| | |
+|---|---|
+| **Hardware encoding** | NVENC, AMF or QuickSync, then software x264, then Media Foundation. The first that works. |
+| **Light on your PC** | On AMD and NVIDIA cards the picture never leaves the graphics card. HEVC makes clips smaller still. A still screen is barely encoded, and it can record only while a game is open. |
+| **Audio** | Game and app sound plus an optional microphone, mixed or on its own track, with a sound timing control. |
+| **Hotkeys** | <kbd>Alt</kbd>+<kbd>F10</kbd> save, <kbd>Alt</kbd>+<kbd>F9</kbd> screenshot, <kbd>Alt</kbd>+<kbd>F8</kbd> open or minimise. Any key works, the backtick included. |
+| **Frame rates** | 30, 60, 120, 144, 165 and 240. |
+| **Presets** | Balanced, Light, Sharp and your own. |
+| **Your stats** | Clips saved, space used, day streak, last 14 days and top games, counted on your PC. |
+| **Storage warning** | Home tells you when your clips pass the size you choose. It never deletes anything. |
+| **Duplicate cleanup** | Finds extra versions of a clip and shows exactly what stays before anything moves to the Recycle Bin. |
+| **More clip folders** | Add as many extra folders to your library as you like. |
+| **Discord status** | While you are in a game, your profile can show "Clipping <game> with SimpleClip", with the game's picture. Only games, through the Discord app on your PC, and you can turn it off. |
+| **Updates** | The app checks GitHub, shows the changelog, and updates in place. You can turn the check off. |
+| **Tray, autostart, `sc`** | A tray icon, start with Windows, and a command line tool. Optional at install. |
 
-Create and recolour bookmarks:
+## Add-ons
 
-![Bookmark manager](docs/screenshots/bookmarks-dark.png)
+Optional extras from Settings > Add-ons. None of them are in the installer, nothing is installed
+until you choose it, each download is checked against its checksum, and they update on their own.
 
-### Trim
+<table>
+  <tr>
+    <td width="46%"><img src="docs/screenshots/addons.png" alt="Add-on settings with the key overlay"></td>
+    <td valign="top">
+      <b>Clip that</b><br>Say "simple clip that", or your own phrase, and it saves. Works offline with Windows speech recognition.<br><br>
+      <b>Key overlay</b><br>Adds the keys and mouse buttons you press to your clips, without putting anything on your screen. Nothing you type is saved or sent.<br><br>
+      <b>Game events</b> (experimental)<br>Saves a clip on a multi-kill in Rainbow Six Siege, Counter-Strike 2, Dota 2 or League of Legends.<br><br>
+      <b>Clip sharing</b><br>Send clips straight to a friend, or keep them in a vault on your own server. It connects your PC to others, so read <a href="addons/share/SECURITY.md">its security notes</a> first.<br><br>
+      <b>Meme captions</b><br>Big top and bottom text on a copy of a clip.<br><br>
+      <b>Clip roulette</b><br>One button, one random old clip.
+    </td>
+  </tr>
+</table>
 
-![Trim screen](docs/screenshots/trim-dark.png)
-
-### Settings
-
-![Settings](docs/screenshots/settings-dark.png)
-
-### Save card
-
-The detailed card (the default), and the minimal one:
-
-![Save card](docs/screenshots/save-popup.png)
-
-![Minimal save card](docs/screenshots/save-popup-minimal.png)
-
-### First run
-
-A short setup guide appears the first time you open the app.
-
-![Setup guide](docs/screenshots/wizard1-dark.png)
-
-There is also a light theme. It follows your desktop setting.
-
-![Home, light theme](docs/screenshots/home-light.png)
-
-</details>
-
-## Requirements
-
-- A Wayland session with **PipeWire** and **xdg-desktop-portal** (with a ScreenCast backend for your
-  compositor: `xdg-desktop-portal-hyprland`, `-gnome`, `-kde`, `-wlr`, `-cosmic`).
-- A GPU with VA-API H.264 encode (AMD, Intel) or NVENC (NVIDIA). Without one it falls back to x264 on
-  the CPU, which works but costs CPU.
-- FFmpeg 9 libraries. `ffmpeg-next` has to match the FFmpeg major version, so on a distro that is still
-  on FFmpeg 7 or 8, change the version in the workspace `Cargo.toml` to match.
-- For the shortcuts: Hyprland, or a desktop with the GlobalShortcuts portal (KDE, GNOME 48+, COSMIC).
-  On anything else, bind a key to `sc save` (and `sc screenshot`, `sc open`) in the compositor.
-- A tray host for the tray icon (KDE, waybar, or GNOME with the AppIndicator extension). Without one
-  everything still works, there is just no icon.
-- For the save card: a compositor with `wlr-layer-shell` (Hyprland, sway, KDE, COSMIC and most others).
-  GNOME falls back to a desktop notification.
-- Optional: `wl-clipboard` or `xclip` (Copy file), `pw-play` or `paplay` (the save sound).
+You can write your own: see [docs/ADDONS.md](docs/ADDONS.md).
 
 ## Install
 
-```
-git clone https://github.com/whoevenisxeno/simpleclip-linux
-cd simpleclip-linux
-./packaging/install.sh
-```
+1. Download `SimpleClip-<version>-Setup.exe` from the [latest release](https://github.com/whoevenisxeno/simpleclip-windows/releases/latest).
+2. Run it. It installs for your user only and does not ask for administrator rights.
+3. Follow the setup guide, then press <kbd>Alt</kbd> + <kbd>F10</kbd> whenever something is worth keeping.
 
-This builds the release binaries and installs `scd`, `sc` and `sc-gui` to `~/.local/bin`, a launcher and
-icon, and an uninstaller. It never asks for root. Then open **SimpleClip** from your launcher, or run
-`sc-gui`. The first launch starts the daemon and your desktop asks which screen to share, once.
+SimpleClip is not code signed, so Windows SmartScreen may warn you the first time. There is also a
+plain zip if you would rather not install anything: unpack it and run `scd.exe` (the background
+service), then `sc-gui.exe` (the app). Uninstall from Windows Settings, Apps; your clips are never
+touched.
 
-Uninstalling: `~/.local/share/simpleclip/uninstall.sh`, or the Uninstall button at the bottom of
-Settings. Your clips are never touched by the uninstaller.
+| What | Where |
+|---|---|
+| Clips | `Videos\SimpleClip`, a folder per game and then per day |
+| Settings | `%APPDATA%\SimpleClip\config\config.toml` |
+| Bookmarks and notes | `%APPDATA%\SimpleClip\data\library.json` |
+| Logs | `%LOCALAPPDATA%\SimpleClip\data\logs` |
 
-Clips go to `~/Videos/SimpleClip`, in a folder per day by default. Settings are in
-`~/.config/simpleclip/config.toml`, the clip library (bookmarks, notes) is in
-`~/.local/share/simpleclip/library.json`, and logs are in `~/.local/share/simpleclip/logs`.
+## Reference
 
-### Starting at login
+<details>
+<summary><b>The command line</b></summary>
 
-On by default (Settings > General > Open at login). On Hyprland the managed snippet starts the daemon
-with an `exec-once`; elsewhere an XDG autostart entry does. If your session does not run XDG autostart
-entries, use the systemd unit instead:
-
-```
-mkdir -p ~/.config/systemd/user
-cp packaging/systemd/simpleclip.service ~/.config/systemd/user/
-systemctl --user enable --now simpleclip.service
-```
-
-## The command line
-
-The `sc` command talks to the running daemon. Example output:
+The `sc` command talks to the running service. Example output:
 
 ```
 > sc status
@@ -189,43 +184,47 @@ state:     Active
 recording: false
 buffer:    30s (98% full)
 monitor:   captured display (1920x1080)
-encoder:   Vaapi
+encoder:   Amf
 drift:     0.0 ms
-daemon:    v1.0.0
+daemon:    v8.1.0
 
 > sc save
-saved /home/you/Videos/SimpleClip/2026-10-26/sc-valorant-20261026-143735.mp4 (11.9s)
+saved C:\Users\you\Videos\SimpleClip\rainbowsix\sc-rainbowsix-20261019-182103.mp4 (11.9s)
 
 > sc screenshot
-saved /home/you/Videos/SimpleClip/2026-10-26/sc-valorant-20261026-143801.png (0.0s)
+saved C:\Users\you\Videos\SimpleClip\rainbowsix\sc-rainbowsix-20261019.png (0.0s)
 
 > sc trim <clip> --start 2 --end 6
-saved .../sc-valorant-20261026-143735-trim.mp4 (4.0s)
+saved ...\sc-rainbowsix-20261019-182103-trim.mp4 (4.0s)
 
-> sc compress <clip> --mb 10
-saved .../sc-valorant-20261026-143735-10mb.mp4 (11.9s)
+> sc compress <clip> --mb 4
+saved ...\sample-4mb.mp4 (15.9s)
 ```
 
-Other commands: `pause`, `resume`, `open`, `choose-screen`, `quit`, `audio-devices`, `thumbnail`,
-`test-notification`.
+`sc compress` also takes `--height 720`, `--fps 30` and `--mute`. Other commands: `pause`,
+`resume`, `quit`, `monitors`, `audio-devices`, `thumbnail`, `test-notification`.
 
-## Default config
+</details>
 
-This is what a fresh install writes (printed by the code itself, not typed by hand):
+<details>
+<summary><b>Default config</b></summary>
+
+What a fresh install writes, printed by the code itself. Comments added by hand.
 
 ```toml
 [capture]
-monitor-id = ""               # unused: the screen is chosen in the share dialog
+monitor-id = ""
 show-cursor = true
 target-fps = 60
 
 [audio]
 desktop-enabled = true
-desktop-device = ""           # a PipeWire sink name (see `sc audio-devices`); empty is the default
+desktop-device = ""
 mic-enabled = true
 tracks = "mixed"
 desktop-volume = 100          # percent, 0 to 200
 mic-volume = 100
+sync-offset-ms = 0            # moves the sound later (plus) or earlier (minus), up to 2000
 
 [buffer]
 replay-duration-secs = 30
@@ -235,9 +234,10 @@ ram-cap-mb = 2048
 codec = "h264"
 bitrate-kbps = 8000
 gop-frames = 120
-gpu-convert = true            # NVENC only: let the GPU convert colours
+gpu-convert = true
 
 [save]
+library-folders = []
 filename-template = "sc-{app}-{date}"
 folder-policy = "per-day"
 container = "mp4"
@@ -246,86 +246,126 @@ warn-at-gb = 50
 [hotkeys]
 save = "ALT+F10"
 screenshot = "ALT+F9"
-open = "ALT+F8"               # brings the SimpleClip window up; empty turns it off
+open = "ALT+F8"                # empty turns it off
+extra = []                     # [[hotkeys.extra]] keys, action, secs
 
 [general]
+update-check = true
+save-sound = true
+update-sound = true
+save-sound-style = "shutter"   # or "stack"
+# save-sound-file = 'C:\path\to\your.wav'
+popup-style = "detailed"       # or "minimal"
+popup-position = "top-right"   # top-left, bottom-right, bottom-left, center
+popup-animation = true
+star-prompt-done = false
+theme = "system"               # SimpleClip black. Or auto, midnight, graphite, ember, forest,
+                               # violet, rose, ocean, daylight, sand, mint
+# accent = "#8b5cf6"           # optional accent colour over any theme
+share-prompt = true
+discord-presence = true
+notify = true
 autostart = true
 setup-complete = false
-popup-style = "detailed"      # or "minimal"
-popup-position = "top-right"  # top-left, bottom-right, bottom-left, center
-popup-animation = true
-theme = "system"              # or midnight, graphite, ember, forest, violet, rose, ocean, daylight, sand, mint
-# accent = "#8b5cf6"          # optional accent colour over any theme
-save-sound = true
-discord-presence = true
-# save-sound-file = '/path/to/your.wav'
+
+[events]                       # the optional game events add-on
+enabled = false
+cs2 = true
+league = true
+r6 = true
+dota2 = true
+min-kills = 2                  # 1 to 5
+save-secs = 20
+test-mode = false
+
+[addons]
+auto-update = true
 ```
 
-## Typical numbers
+</details>
 
-On the machine it was built on (RX 6650 XT, Hyprland, PipeWire) at the defaults (1920x1080, 60 fps,
-8 Mbps H.264 through VA-API) the pacer delivers 60 frames a second with none dropped, the encoder takes
-about a millisecond a frame, a save takes about a tenth of a second, and a clip is about 60 MB per minute
-of video. With software x264 the encode is about 4 ms a frame. I have not benchmarked whole-system
-overhead, so I won't put a number on it.
+<details>
+<summary><b>Typical numbers</b></summary>
+
+At the defaults (1920x1080, 60 fps, 8 Mbps H.264) a 30 second buffer fills in 30 seconds, a save
+takes about a tenth of a second, and a clip is about 60 MB per minute of video. With HEVC it is
+about 40 MB or less.
+
+Recording cost on one AMD test PC, 1280x800 at 60 fps, measured on the background service:
+
+| | One processor core | Memory |
+|---|---|---|
+| 8.0.1, H.264 | 28.5% | 192 MB |
+| 8.1.0, H.264 | 1.5% | 148 MB |
+| 8.1.0, HEVC | 1.6% | 97 MB |
+
+The video encoder on the graphics card does the same work in all three (about 8%).
+
+While the screen is not changing it is encoded only twice a second, so on a still desktop the
+video encoder is close to idle. With **Record only while a game is open** (Settings, Capture)
+it rests entirely until a game starts.
+
+</details>
 
 ## Things that are not finished
 
 Being straight about this so you don't hit it by surprise:
 
-- **Only H.264 in MP4.** The config has `container` and `codec` fields, but MKV, HEVC and AV1 are not
-  implemented yet.
-- **Tested on one setup.** Everything above was run on Hyprland with an AMD GPU. The NVENC path, the
-  KDE and GNOME shortcut portal, sway's foreground-window lookup, X11 clipboard (`xclip`) and the
-  layer-shell card on other compositors are written but have not been run on real systems.
-- **The screen is chosen in your desktop's dialog**, not inside the app, and there is no list of
-  displays. Settings > Recording > Screen > Choose asks again.
-- **A shortcut your compositor already owns can't be recorded in the app**, because the compositor
-  never passes that key on. Type it in `config.toml`, or pick a free one.
-- **Game names for the clip file and the Discord status need Hyprland or sway**, the only compositors
-  that can say what window is in front. Elsewhere clips are named without a game.
-- **`warn-at-gb` and `post_save_hook` are in the config but do nothing.**
+- **MP4 with H.264 or HEVC only.** The config has a `container` field and `codec = "av1"`, but MKV
+  and AV1 recording are not implemented. Edited and compressed copies are always H.264.
+- **`post_save_hook` is in the config but does nothing.**
 - **`ram-cap-mb` is only used to estimate and validate the buffer size**, it is not a hard limit.
-- **Trim cuts on keyframes.** That is the price of not re-encoding. With the default 2 second
-  keyframe spacing at 60 fps, cuts can land up to about 2 seconds off.
-- **No prebuilt packages yet** (AUR, AppImage). Release tarballs are built against current Arch.
+- **Quick trims and `sc trim` cut on keyframes.** With the default 2 second keyframe spacing at
+  60 fps, cuts can land up to about 2 seconds early. The editor avoids this because it re-encodes.
+- **Several audio tracks are mixed into one when you save an edit.**
+- **Games in true exclusive fullscreen** can freeze Windows Graphics Capture. SimpleClip notices
+  after about a second and records through Desktop Duplication until the game lets go. A pointer
+  drawn by Windows is not in that picture (a game's own pointer is). Tested with a test program at
+  30 fps, not yet with a real game.
+- **Only the AMD (AMF) encoder path has been tested.** The NVENC and QuickSync paths are written
+  but have not been run on real hardware. QuickSync does not record on the card; it takes the
+  older route through memory.
+- **No code signing**, as above.
 
 ## Build from source
 
-You need Rust (stable), clang (for bindgen) and the development files for FFmpeg, PipeWire, ALSA and
-libva. On Arch:
+You need Rust (stable), the Visual Studio Build Tools with the C++ workload, LLVM (for bindgen),
+and a shared FFmpeg 8.1 development build (`bin`, `lib`, `include`). The build script can fetch
+what is missing:
 
-```
-sudo pacman -S --needed rust clang pkgconf ffmpeg libpipewire alsa-lib libva libxkbcommon wayland
+```powershell
+git clone https://github.com/whoevenisxeno/simpleclip-windows
+cd simpleclip-windows
+.\packaging\windows\build.ps1 -InstallDeps
 ```
 
-Then `./packaging/install.sh`, or just `cargo build --release`. Checks:
+That produces `dist\SimpleClip` (portable folder), a zip, and `Setup.exe` if Inno Setup is
+installed. The default build links an LGPL FFmpeg. If you already have FFmpeg, set `FFMPEG_DIR` to
+it. More detail is in [packaging/windows](packaging/windows/README.md).
 
-```
+```powershell
 cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
-## How it is put together
+| Crate | What it is |
+|---|---|
+| `sc-core` | config, the IPC messages, the ring buffer, the logo |
+| `sc-capture` | Windows Graphics Capture video and WASAPI audio |
+| `sc-ffmpeg` | encoders, muxing, edit rendering, trim, thumbnails |
+| `scd` | the background service: pipeline, tray, hotkeys, save card, IPC server |
+| `sc` | the command line client |
+| `sc-gui` | the app (egui) |
 
-```
-sc-core     config, the IPC messages, the ring buffer
-sc-capture  the screen through the portal and PipeWire, desktop audio, the microphone
-sc-ffmpeg   encoders, muxing, trim, thumbnails (FFmpeg through ffmpeg-next)
-scd         the background service: pipeline, tray, shortcuts, save card, IPC server
-sc          the command line client
-sc-gui      the app (egui)
-```
+The service and the clients talk over a named pipe using one JSON message per line. Design notes
+are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-The service and the clients talk over a local socket, `simpleclip.sock`, using one JSON message per line.
-The app asks the service for previews and trims, because the service is the one that owns FFmpeg.
-[ARCHITECTURE.md](ARCHITECTURE.md) has the picture, and [docs/DECISIONS.md](docs/DECISIONS.md) has the
-reasoning behind the choices.
+## Credits and licence
 
-## Origin and licence
+SimpleClip began as a fork of my own Linux-first version; those code paths are still in the tree
+but untested as part of this one. MIT licence, see [LICENSE](LICENSE). FFmpeg is a separate project
+under its own licence, and the installer ships its licence text next to the binaries. The Geist
+typeface is under the SIL Open Font License.
 
-This is the Windows app brought to Linux. An earlier, plainer Linux-only SimpleClip
-([whoevenisxeno/SimpleClip](https://github.com/whoevenisxeno/SimpleClip)) came first; this one replaces
-it. Licensed under the MIT licence, see [LICENSE](LICENSE). The bundled fonts are Inter (SIL OFL, see
-`assets/fonts/Inter-LICENSE.txt`) and Phosphor icons (MIT). FFmpeg is a separate project under its own
-licence.
+<sub>Screenshots come from the app's own screenshot mode, with drawn stand-in footage and made-up
+clip names.</sub>

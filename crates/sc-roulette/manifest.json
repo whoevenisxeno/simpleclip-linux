@@ -1,0 +1,27 @@
+{
+  "name": "roulette",
+  "version": "1.3.0",
+  "title": "Clip roulette",
+  "about": "A big button in Clips that picks a random old clip, scrolls to it and makes it glow. Nostalgia or trauma.",
+  "exe": "sc-roulette.exe",
+  "min_app": "7.4.0",
+  "background": false,
+  "buttons": [
+    {
+      "id": "spin",
+      "label": "Clip roulette",
+      "place": "clips",
+      "icon": "dice",
+      "hint": "Find a random old clip"
+    }
+  ],
+  "settings": [
+    {
+      "key": "old-first",
+      "label": "Favour old clips",
+      "hint": "Clips older than a week come up three times as often",
+      "kind": "toggle",
+      "default": true
+    }
+  ]
+}

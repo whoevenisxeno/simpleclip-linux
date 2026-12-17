@@ -1,8 +1,3 @@
-//! Decoding for the in-app player. Video and audio are decoded on their own
-//! threads (each with its own demuxer) and handed over through small bounded
-//! channels, so a slow consumer simply makes the decoder wait. A decoder stops
-//! when its `stop` flag is set or its receiver is dropped.
-
 use crate::{Error, Result};
 use crossbeam_channel::{bounded, Receiver, SendTimeoutError, Sender};
 use ffmpeg_next as ff;
@@ -11,16 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Audio is always delivered as interleaved stereo f32 at this rate.
 pub const AUDIO_RATE: u32 = 48_000;
 
-/// One decoded picture.
 pub struct VideoFrame {
-    /// Presentation time in seconds from the start of the clip.
     pub pts: f64,
     pub width: u32,
     pub height: u32,
-    /// Tightly packed RGBA.
     pub rgba: Vec<u8>,
 }
 
@@ -28,7 +19,6 @@ fn err(e: ff::Error) -> Error {
     Error::Ffmpeg(e.to_string())
 }
 
-/// Send, giving up when asked to stop or when nobody is listening any more.
 fn send<T>(tx: &Sender<T>, mut item: T, stop: &AtomicBool) -> bool {
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -42,18 +32,16 @@ fn send<T>(tx: &Sender<T>, mut item: T, stop: &AtomicBool) -> bool {
     }
 }
 
-/// Stream facts the player needs up front.
 pub struct MediaInfo {
     pub duration: f64,
     pub width: u32,
     pub height: u32,
-    /// How many audio streams the clip has (mixed and separate-track clips differ).
     pub audio_streams: usize,
 }
 
 pub fn media_info(path: &Path) -> Result<MediaInfo> {
     crate::init()?;
-    let ictx = ff::format::input(&path).map_err(err)?;
+    let ictx = crate::input::open_input(path).map_err(err)?;
     let v = ictx
         .streams()
         .best(ff::media::Type::Video)
@@ -74,8 +62,6 @@ pub fn media_info(path: &Path) -> Result<MediaInfo> {
     })
 }
 
-/// Start decoding video from `start` seconds. Frames before `start` are
-/// dropped, and the picture is scaled down to at most `max_width` pixels wide.
 pub fn spawn_video(
     path: &Path,
     start: f64,
@@ -100,7 +86,7 @@ fn run_video(
     stop: &AtomicBool,
 ) -> Result<()> {
     crate::init()?;
-    let mut ictx = ff::format::input(path).map_err(err)?;
+    let mut ictx = crate::input::open_input(path.as_ref()).map_err(err)?;
     let (index, params, tb, offset) = {
         let s = ictx
             .streams()
@@ -200,9 +186,6 @@ fn run_video(
     Ok(())
 }
 
-/// Start decoding audio from `start` seconds, resampled to stereo f32 at
-/// [`AUDIO_RATE`]. Each message is a chunk of interleaved samples. The channel
-/// closes at the end of the clip.
 pub fn spawn_audio(
     path: &Path,
     start: f64,
@@ -227,7 +210,7 @@ fn run_audio(
     stop: &AtomicBool,
 ) -> Result<()> {
     crate::init()?;
-    let mut ictx = ff::format::input(path).map_err(err)?;
+    let mut ictx = crate::input::open_input(path.as_ref()).map_err(err)?;
     let (index, params, tb, offset) = {
         let Some(s) = ictx
             .streams()
@@ -323,4 +306,32 @@ fn run_audio(
         }
     }
     Ok(())
+}
+
+pub fn first_pts(path: &Path) -> Result<(Option<f64>, Option<f64>)> {
+    crate::init()?;
+    let mut ictx = crate::input::open_input(path).map_err(err)?;
+    let video = ictx
+        .streams()
+        .best(ff::media::Type::Video)
+        .map(|s| s.index());
+    let audio = ictx
+        .streams()
+        .best(ff::media::Type::Audio)
+        .map(|s| s.index());
+    let (mut v, mut a) = (None, None);
+    for (stream, packet) in ictx.packets() {
+        let r = stream.time_base();
+        let tb = r.numerator() as f64 / r.denominator().max(1) as f64;
+        let secs = packet.pts().or(packet.dts()).map(|p| p as f64 * tb);
+        if Some(stream.index()) == video && v.is_none() {
+            v = secs;
+        } else if Some(stream.index()) == audio && a.is_none() {
+            a = secs;
+        }
+        if (video.is_none() || v.is_some()) && (audio.is_none() || a.is_some()) {
+            break;
+        }
+    }
+    Ok((v, a))
 }

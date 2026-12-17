@@ -11,8 +11,10 @@ pub enum Screen {
     Wizard,
     Dashboard,
     Gallery,
-    Trim(PathBuf),
+    Edit(PathBuf),
     Settings,
+    /// An add-on's own page, by add-on id.
+    Addon(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,7 +30,6 @@ pub struct Toast {
     born: Instant,
 }
 
-/// Settings are saved as you change them; this tracks that.
 #[derive(Default)]
 pub struct AutoSave {
     dirty_since: Option<Instant>,
@@ -39,7 +40,6 @@ pub struct AutoSave {
 
 pub struct ScApp {
     pub cfg: Config,
-    /// What is on disk, to spot unsaved changes.
     saved_cfg: Config,
     pub autosave: AutoSave,
     pub link: Link,
@@ -47,49 +47,96 @@ pub struct ScApp {
     pub screen: Screen,
     pub wizard: screens::wizard::WizardState,
     pub toast: Option<Toast>,
-    /// Displays and audio outputs reported by the daemon (empty until fetched).
+    /// Whether the window has been made to fit the screen.
+    fitted: bool,
     pub devices: Devices,
     pub gallery: screens::gallery::Cache,
-    pub trim: screens::trim::TrimState,
+    pub editor: screens::editor::EditorState,
+    pub settings: screens::settings::SettingsState,
+    shown_opened: Option<PathBuf>,
     pub thumbs: crate::thumbs::Thumbs,
-    /// Bookmarks and notes for your clips.
     pub library: crate::library::Library,
-    /// The open details / bookmark / new-folder sheet, if any.
     pub sheet: screens::sheet::SheetState,
-    /// The occasional "star the project" card.
     pub star: crate::star::StarPrompt,
-    /// The logo shown in the sidebar, loaded on first use.
-    logo: Option<egui::TextureHandle>,
-    /// The theme and accent last applied, to notice a change in Settings or the setup guide.
     applied_look: (String, Option<String>),
-    /// The user's own saved presets (the built-in ones live in `presets`).
+    icon_stale: bool,
     pub presets: Vec<crate::presets::Preset>,
-    /// The "share this clip?" prompt after a trim, when open.
     pub share: Option<crate::screens::share::ShareState>,
     /// Looks for newer releases and installs them.
     pub updater: crate::update::Updater,
     shot: Option<Shot>,
+    tags_read: Option<Instant>,
+    pages: crate::page::Pages,
+    asks_read: Option<Instant>,
+    /// Where to return to when an add-on's page is done.
+    pub back_to: Option<Screen>,
 }
 
 #[derive(Default)]
 pub struct Devices {
+    pub monitors: Vec<sc_core::capture::MonitorInfo>,
     pub audio: Vec<sc_core::audio::AudioDevice>,
     pub loaded: bool,
+    previews: std::collections::HashMap<String, egui::TextureHandle>,
+    previewed_at: Option<Instant>,
 }
 
 impl Devices {
-    /// Ask the daemon for the current audio devices.
     pub fn refresh(&mut self) {
         use sc_core::ipc::{Request, Response};
+        if let Ok(Response::Monitors { monitors: m }) = daemon::request(Request::ListMonitors) {
+            self.monitors = m;
+        }
         if let Ok(Response::AudioDevices { devices: a }) =
             daemon::request(Request::ListAudioDevices)
         {
             self.audio = a;
         }
+        self.previewed_at = None;
         self.loaded = true;
     }
 
-    /// Fetch once the daemon is reachable.
+    pub fn refresh_previews(&mut self, ctx: &egui::Context) {
+        let stale = self
+            .previewed_at
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(4));
+        if !stale {
+            return;
+        }
+        self.previewed_at = Some(Instant::now());
+        // Screenshot mode leaves the pickers blank: its pictures get published.
+        if std::env::var_os("SC_GUI_SHOTS").is_some() {
+            return;
+        }
+        let positions_known =
+            self.monitors.len() < 2 || self.monitors.iter().any(|m| m.x != 0 || m.y != 0);
+        if !positions_known {
+            return;
+        }
+        for m in &self.monitors {
+            let Some(img) =
+                crate::screenshot::capture_region(m.x, m.y, m.width as i32, m.height as i32, 480)
+            else {
+                continue;
+            };
+            match self.previews.get_mut(&m.id) {
+                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                None => {
+                    let tex = ctx.load_texture(
+                        format!("monitor-{}", m.id),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.previews.insert(m.id.clone(), tex);
+                }
+            }
+        }
+    }
+
+    pub fn preview(&self, id: &str) -> Option<&egui::TextureHandle> {
+        self.previews.get(id)
+    }
+
     pub fn ensure(&mut self, link: &Link) {
         if !self.loaded && matches!(link, Link::Connected(_)) {
             self.refresh();
@@ -101,43 +148,53 @@ impl ScApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         let (tx, rx) = crossbeam_channel::unbounded();
-        // Bring the daemon up if it isn't already (it outlives this window).
         std::thread::spawn(daemon::ensure_running);
         daemon::spawn_status_poller(cc.egui_ctx.clone(), tx);
         let shot = Shot::from_env();
         if let Some(s) = &shot {
-            // The design-review run uses its own throwaway library.
             std::env::set_var("SC_LIBRARY", s.dir.join("library.json"));
         }
         let mut cfg = config_io::load();
         if let Some(s) = &shot {
-            // ...and its own clips folder, so review never touches yours.
             cfg.save.directory = Some(s.dir.join("clips"));
-            // Show the defaults rather than this PC's particular devices.
             cfg.capture.monitor_id.clear();
             cfg.audio.desktop_device.clear();
             cfg.audio.mic_device = None;
             cfg.hotkeys = Default::default();
+            cfg.events.enabled = true;
+            cfg.hotkeys.extra = vec![
+                sc_core::config::ExtraHotkey {
+                    keys: "CTRL+F1".into(),
+                    action: sc_core::config::HotkeyAction::SaveLast,
+                    secs: 15,
+                },
+                sc_core::config::ExtraHotkey {
+                    keys: "CTRL+F2".into(),
+                    action: sc_core::config::HotkeyAction::TogglePause,
+                    secs: 30,
+                },
+                sc_core::config::ExtraHotkey {
+                    keys: String::new(),
+                    action: sc_core::config::HotkeyAction::SaveLast,
+                    secs: 120,
+                },
+            ];
             cfg.audio.mic_enabled = true;
             cfg.general.setup_complete = true;
-            // ...and the stock look, not whatever theme or accent this PC picked.
             cfg.general.theme = "system".into();
             cfg.general.accent = None;
             cfg.general.discord_presence = true;
             cfg.buffer.replay_duration_secs = 60;
-            // SC_GUI_THEME lets a review run render any theme.
             if let Ok(t) = std::env::var("SC_GUI_THEME") {
                 cfg.general.theme = t;
             }
         }
-        // The chosen colour theme (the default follows the desktop's light and dark).
         crate::themes::set_theme(
             &cc.egui_ctx,
             &cfg.general.theme,
             cfg.general.accent.as_deref(),
         );
         let applied_look = (cfg.general.theme.clone(), cfg.general.accent.clone());
-        // After an update, say so once. (Not during the design-review run.)
         let mut updated_from = None;
         if shot.is_none() {
             std::thread::spawn(crate::update::clean_old_downloads);
@@ -152,7 +209,6 @@ impl ScApp {
             cfg.general.last_version = Some(env!("CARGO_PKG_VERSION").to_string());
             let _ = config_io::save(&cfg);
         }
-        // Show the wizard only until it has been completed once.
         let screen = if cfg.general.setup_complete {
             Screen::Dashboard
         } else {
@@ -167,20 +223,30 @@ impl ScApp {
             screen,
             wizard: Default::default(),
             toast: None,
+            fitted: false,
             devices: Devices::default(),
             gallery: Default::default(),
-            trim: Default::default(),
+            editor: Default::default(),
+            settings: Default::default(),
+            shown_opened: None,
             thumbs: crate::thumbs::Thumbs::new(cc.egui_ctx.clone()),
             library: crate::library::Library::load(),
             sheet: Default::default(),
             star: Default::default(),
-            logo: None,
             applied_look,
+            icon_stale: true,
             presets: crate::presets::load(),
             share: None,
             updater: Default::default(),
             shot,
+            tags_read: None,
+            pages: Default::default(),
+            asks_read: None,
+            back_to: None,
         };
+        if app.shot.is_some() {
+            app.settings.addon.demo(true);
+        }
         if updated_from.is_some() {
             app.toast(
                 format!("SimpleClip updated to {}", env!("CARGO_PKG_VERSION")),
@@ -199,14 +265,24 @@ impl ScApp {
     }
 
     pub fn goto(&mut self, screen: Screen) {
+        if let Screen::Edit(path) = &screen {
+            self.gallery.opened = Some(path.clone());
+        }
         self.flush_config();
-        if !matches!(screen, Screen::Trim(_)) {
-            self.trim.stop_player();
+        if screen != Screen::Settings {
+            self.settings.query.clear();
+            self.settings.dupes = None;
+        }
+        if !matches!(screen, Screen::Edit(_)) {
+            self.editor.stop_player();
         }
         self.screen = screen;
     }
 
-    /// Write any unsaved settings now (used when leaving the Settings page).
+    pub fn settings_dirty(&self) -> bool {
+        self.cfg != self.saved_cfg
+    }
+
     pub fn flush_config(&mut self) {
         if self.cfg != self.saved_cfg {
             self.save_now();
@@ -226,14 +302,13 @@ impl ScApp {
         self.autosave.attempted = Some(self.cfg.clone());
     }
 
-    /// Settings page: save shortly after the last change, unless it's invalid.
     fn autosave(&mut self, ctx: &egui::Context) {
         if self.screen != Screen::Settings || self.cfg == self.saved_cfg {
             self.autosave.dirty_since = None;
             return;
         }
         if self.autosave.attempted.as_ref() == Some(&self.cfg) {
-            return; // already tried this exact state and it failed validation
+            return;
         }
         let since = *self.autosave.dirty_since.get_or_insert_with(Instant::now);
         if since.elapsed() > Duration::from_millis(600) {
@@ -246,7 +321,9 @@ impl ScApp {
 
 impl eframe::App for ScApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Apply a theme or accent change as soon as it is made.
+        if self.screen != Screen::Settings {
+            widgets::set_search_query(ctx, "");
+        }
         let look = (
             self.cfg.general.theme.clone(),
             self.cfg.general.accent.clone(),
@@ -254,43 +331,71 @@ impl eframe::App for ScApp {
         if look != self.applied_look {
             crate::themes::set_theme(ctx, &look.0, look.1.as_deref());
             self.applied_look = look;
+            self.icon_stale = true;
+        }
+        if self.icon_stale {
+            self.icon_stale = false;
+            let colors = crate::window_colors(&self.cfg.general);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                crate::window_icon(colors),
+            ))));
         }
         crate::themes::apply_desktop_scheme(ctx);
         while let Ok(link) = self.link_rx.try_recv() {
-            // The daemon came back (it restarted, or was updating): retry failed previews now.
             if matches!(self.link, Link::Disconnected) && matches!(link, Link::Connected(_)) {
                 self.thumbs.retry_failed();
             }
             self.link = link;
         }
         self.thumbs.poll();
-        // A minimized window shows nothing, so give the preview memory back.
         if ctx.input(|i| i.viewport().minimized) == Some(true) {
             self.thumbs.trim_to(0);
         }
         self.autosave(ctx);
+        if !self.fitted {
+            self.fitted = fit_screen(ctx);
+        }
+
+        self.addon_pages_tick(ctx);
 
         if self.screen == Screen::Wizard {
             egui::CentralPanel::default().show(ctx, |ui| screens::wizard::view(self, ui));
         } else {
             let p = theme::pal(ctx);
             egui::SidePanel::left("nav")
-                .exact_width(216.0)
+                .exact_width(196.0)
                 .resizable(false)
                 .frame(
                     egui::Frame::none()
                         .fill(p.sidebar)
-                        .inner_margin(egui::Margin::symmetric(14.0, 18.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 18.0))
                         .stroke(egui::Stroke::new(1.0_f32, p.line)),
                 )
                 .show(ctx, |ui| self.sidebar(ui));
             egui::CentralPanel::default()
                 .frame(egui::Frame::none().fill(p.bg))
                 .show(ctx, |ui| {
+                    if let Screen::Addon(id) = self.screen.clone() {
+                        self.addon_page(ui, &id);
+                        return;
+                    }
+                    if self.screen == Screen::Settings {
+                        let avail = ui.available_width();
+                        let content = avail.min(1040.0) - 56.0;
+                        let side = ((avail - content) / 2.0).max(28.0);
+                        ui.horizontal_top(|ui| {
+                            ui.add_space(side);
+                            ui.vertical(|ui| {
+                                ui.set_width(content.max(320.0));
+                                ui.add_space(20.0);
+                                screens::settings::view(self, ui);
+                            });
+                        });
+                        return;
+                    }
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            // Comfortable reading width, centred when the window is wide.
                             let avail = ui.available_width();
                             let content = avail.min(980.0) - 56.0;
                             let side = ((avail - content) / 2.0).max(28.0);
@@ -302,9 +407,10 @@ impl eframe::App for ScApp {
                                     match self.screen.clone() {
                                         Screen::Dashboard => screens::dashboard::view(self, ui),
                                         Screen::Gallery => screens::gallery::view(self, ui),
-                                        Screen::Trim(path) => screens::trim::view(self, ui, &path),
-                                        Screen::Settings => screens::settings::view(self, ui),
-                                        Screen::Wizard => {}
+                                        Screen::Edit(path) => {
+                                            screens::editor::view(self, ui, &path)
+                                        }
+                                        Screen::Settings | Screen::Wizard | Screen::Addon(_) => {}
                                     }
                                     ui.add_space(32.0);
                                 });
@@ -317,24 +423,33 @@ impl eframe::App for ScApp {
             self.cfg.general.update_check && self.shot.is_none(),
             self.screen == Screen::Wizard,
         );
+        if let Some((text, ok)) = self.updater.take_notice() {
+            self.toast(text, if ok { ToastKind::Ok } else { ToastKind::Warn });
+        }
         screens::sheet::show(self, ctx);
+        // A button pressed on any screen gets its answer.
+        screens::dashboard::addon_replies(self);
         screens::share::show(self, ctx);
         let update_open = self.updater.open;
         let star_busy = self.screen == Screen::Wizard || update_open;
-        // The design-review run never touches the settings, so it only draws a forced card.
         if self.shot.is_none() || self.star.is_showing() {
             crate::star::show(self, ctx, star_busy);
         }
-        // Bookmarks and notes save a moment after the last edit.
+        self.take_clip_tags();
         self.library.flush_if_due();
         if self.library.is_dirty() {
             ctx.request_repaint_after(Duration::from_millis(600));
+        }
+        if self.gallery.opened != self.shown_opened {
+            self.shown_opened = self.gallery.opened.clone();
+            ctx.request_repaint();
         }
         self.show_toast(ctx);
         self.drive_shot(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.pages.close();
         let _ = self.library.save();
         self.flush_config();
     }
@@ -343,23 +458,13 @@ impl eframe::App for ScApp {
 impl ScApp {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal_ui(ui);
-        // App mark and name.
         ui.horizontal(|ui| {
-            // The app logo (assets/icon.svg, rendered by assets/make-icon.ps1).
-            let logo = self.logo.get_or_insert_with(|| {
-                let img =
-                    crate::thumbs::decode_png_bytes(include_bytes!("../../../assets/icon-64.png"))
-                        .unwrap_or_else(|| egui::ColorImage::new([1, 1], Color32::TRANSPARENT));
-                ui.ctx()
-                    .load_texture("logo", img, egui::TextureOptions::LINEAR)
-            });
-            ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                logo.id(),
-                vec2(30.0, 30.0),
-            )));
+            ui.spacing_mut().item_spacing.x = 9.0;
+            ui.add_space(3.0);
+            widgets::mark(ui, 40.0);
             ui.label(
                 RichText::new("SimpleClip")
-                    .font(FontId::new(17.0, theme::semibold()))
+                    .font(FontId::new(16.0, theme::semibold()))
                     .color(p.text),
             );
         });
@@ -371,71 +476,327 @@ impl ScApp {
             (Screen::Gallery, icon::CLIPS, "Clips"),
             (Screen::Settings, icon::SETTINGS, "Settings"),
         ];
+        let clip_count = self.gallery.originals_count(&self.library);
         for (screen, glyph, label) in items {
             let selected = self.screen == screen
-                || matches!((&self.screen, &screen), (Screen::Trim(_), Screen::Gallery));
-            if widgets::nav_item(ui, glyph, label, selected).clicked() {
+                || matches!((&self.screen, &screen), (Screen::Edit(_), Screen::Gallery));
+            let badge =
+                (screen == Screen::Gallery && clip_count > 0).then(|| clip_count.to_string());
+            let after_clips = screen == Screen::Gallery;
+            if widgets::nav_item(ui, glyph, label, selected, badge.as_deref()).clicked() {
                 self.goto(screen);
+            }
+            if after_clips {
+                self.addon_nav(ui);
             }
         }
 
-        // Push the status block and guide link to the bottom: spend the remaining
-        // height on a spacer, leaving exactly what they need.
-        const FOOT: f32 = 98.0;
+        const FOOT: f32 = 116.0;
         ui.add_space((ui.available_height() - FOOT).max(8.0));
         self.status_block(ui);
-        ui.add_space(6.0);
-        if ui
-            .add(
-                egui::Label::new(RichText::new("Setup guide").size(12.5).color(p.text_2))
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            self.wizard = Default::default();
-            self.goto(Screen::Wizard);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::Label::new(RichText::new("Setup guide").size(12.5).color(p.text_2))
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.wizard = Default::default();
+                self.goto(Screen::Wizard);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .size(12.0)
+                        .color(p.text_3),
+                );
+                let busy = self.updater.checking();
+                let tip = if busy {
+                    "Checking for updates\u{2026}"
+                } else {
+                    "Check for updates"
+                };
+                if widgets::mini_icon_button(ui, icon::REFRESH, "Check", tip, busy).clicked() {
+                    self.updater.check_now(ui.ctx());
+                }
+            });
+        });
+    }
+
+    /// Add-ons with a page of their own go right under Clips. With none
+    /// installed, nothing is drawn here.
+    fn addon_nav(&mut self, ui: &mut egui::Ui) {
+        if self.shot.is_none() {
+            self.settings.addon.refresh();
+        }
+        for page in self.settings.addon.pages() {
+            let selected = matches!(&self.screen, Screen::Addon(id) if id == &page.addon);
+            let badge = self.settings.addon.badge(&page.addon);
+            let glyph = crate::addon::glyph(&page.button.icon);
+            let label = &page.button.label;
+            if widgets::nav_item(ui, glyph, label, selected, badge.as_deref()).clicked() {
+                self.pages.retry();
+                self.goto(Screen::Addon(page.addon.clone()));
+            }
         }
     }
 
-    /// Live state at the foot of the sidebar: a dot, a word, and the buffer.
+    fn addon_context(&mut self, ctx: &egui::Context) -> crate::addon::Context {
+        let p = theme::pal(ctx);
+        let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+        let theme = serde_json::json!({
+            "dark": p.dark, "bg": hex(p.bg), "sidebar": hex(p.sidebar), "card": hex(p.card),
+            "card_hi": hex(p.card_hi), "line": hex(p.line), "text": hex(p.text),
+            "text_2": hex(p.text_2), "text_3": hex(p.text_3), "accent": hex(p.accent),
+            "green": hex(p.green), "red": hex(p.red), "orange": hex(p.orange),
+        })
+        .to_string();
+        self.settings.addon.set_theme_text(theme.clone());
+        crate::addon::Context {
+            clips: screens::gallery::library_dirs(self),
+            theme,
+        }
+    }
+
+    /// Whether something of ours has to be drawn over the page. The page is a
+    /// window of its own and would cover it.
+    fn covers_page(&self) -> bool {
+        self.sheet.open.is_some()
+            || self.sheet.renaming.is_some()
+            || self.sheet.manage
+            || self.sheet.ask.is_some()
+            || self.sheet.folder_dialog.is_some()
+            || self.share.is_some()
+            || self.updater.open
+            || self.star.is_showing()
+    }
+
+    fn addon_page(&mut self, ui: &mut egui::Ui, id: &str) {
+        let Some(home) = self
+            .settings
+            .addon
+            .pages()
+            .into_iter()
+            .find(|h| h.addon == id)
+        else {
+            self.pages.close();
+            self.goto(Screen::Dashboard);
+            return;
+        };
+        if self.covers_page() || self.settings.addon.busy_for(id).is_some() {
+            self.pages.hide();
+            return;
+        }
+        let mut area = ui.max_rect();
+        // Leaves room for a message at the bottom.
+        if self.toast.is_some() {
+            area.max.y -= 80.0;
+        }
+        let k = ui.ctx().pixels_per_point();
+        let spot =
+            [area.min.x, area.min.y, area.width(), area.height()].map(|v| (v * k).round() as i32);
+        let context = self.addon_context(ui.ctx());
+        let p = theme::pal_ui(ui);
+        match self.pages.show(&home, spot, &context) {
+            crate::page::PageState::Elsewhere => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(area.height() * 0.32);
+                    ui.label(
+                        RichText::new(format!("{} is open in its own window", home.button.label))
+                            .size(16.0)
+                            .color(p.text),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Linux desktops keep each program in a window of its own.")
+                            .color(p.text_2),
+                    );
+                    ui.add_space(14.0);
+                    if widgets::primary_button(ui, None, "Show it").clicked() {
+                        self.pages.raise(&home, &context);
+                    }
+                });
+            }
+            crate::page::PageState::Failed(why) => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(area.height() * 0.35);
+                    ui.label(RichText::new(why).color(p.text_2));
+                    ui.add_space(10.0);
+                    if widgets::primary_button(ui, Some(icon::REFRESH), "Try again").clicked() {
+                        self.pages.retry();
+                    }
+                });
+            }
+        }
+    }
+
+    /// Keeps add-on pages in step with the rest of the app and does what
+    /// add-ons asked for.
+    fn addon_pages_tick(&mut self, ctx: &egui::Context) {
+        if self.shot.is_some() {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.pages.close();
+        }
+        if let Some(id) = self.pages.running().map(str::to_string) {
+            let on_screen = matches!(&self.screen, Screen::Addon(s) if s == &id);
+            let shop = &self.settings.addon;
+            // Removing or updating needs the add-on's program to be free.
+            if shop.busy_for(&id).is_some() || (!on_screen && shop.staged(&id)) {
+                self.pages.close();
+            } else if !on_screen {
+                self.pages.hide();
+            }
+        }
+        if self.asks_read.is_some_and(|t| t.elapsed() < ASKS_EVERY) {
+            return;
+        }
+        self.asks_read = Some(Instant::now());
+        self.settings.addon.refresh();
+        let folders = self.settings.addon.folders();
+        if folders.is_empty() {
+            return;
+        }
+        // Badges and requests have to arrive while the app is sitting idle.
+        ctx.request_repaint_after(ASKS_EVERY);
+        for (id, dir) in folders {
+            for ask in crate::hostapi::take(&dir) {
+                use crate::hostapi::Ask;
+                match ask {
+                    Ask::Toast { text, warn } => {
+                        let kind = if warn { ToastKind::Warn } else { ToastKind::Ok };
+                        self.toast(text, kind);
+                    }
+                    Ask::Play { path } => screens::gallery::play(self, &path),
+                    Ask::Rescan => self.gallery.rescan(),
+                    Ask::Edit { path } => {
+                        if self.screen != Screen::Wizard && !is_picture(&path) {
+                            self.goto(Screen::Edit(path));
+                        }
+                    }
+                    Ask::Details { path } => {
+                        if self.screen != Screen::Wizard {
+                            self.goto(Screen::Gallery);
+                            self.gallery.rescan();
+                            self.sheet.open_clip(path);
+                        }
+                    }
+                    Ask::Compress { path } => {
+                        if self.screen != Screen::Wizard && !is_picture(&path) {
+                            self.goto(Screen::Gallery);
+                            self.gallery.rescan();
+                            self.share = Some(screens::share::ShareState::choosing(path));
+                        }
+                    }
+                    Ask::Annotate {
+                        path,
+                        note,
+                        tags,
+                        game,
+                        from,
+                    } => {
+                        self.annotate(&path, &note, &tags, &game);
+                        self.library.set_from_if_unset(&path, &from);
+                    }
+                    Ask::Back => {
+                        if let Some(screen) = self.back_to.take() {
+                            self.goto(screen);
+                        }
+                    }
+                    Ask::OpenPage => {
+                        let has_page = self.settings.addon.pages().iter().any(|p| p.addon == id);
+                        if has_page && self.screen != Screen::Wizard {
+                            self.goto(Screen::Addon(id.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A note and bookmarks for a clip an add-on brought in. What you have
+    /// already written on a clip is never replaced.
+    fn annotate(
+        &mut self,
+        path: &std::path::Path,
+        note: &str,
+        tags: &[crate::hostapi::Tag],
+        game: &str,
+    ) {
+        if self.library.meta(path).is_some() {
+            return;
+        }
+        if !game.trim().is_empty() {
+            self.library.set_game_if_unset(path, game);
+        }
+        if !note.trim().is_empty() {
+            self.library.set_note(path, note);
+        }
+        for tag in tags {
+            let known = self
+                .library
+                .bookmarks
+                .iter()
+                .find(|b| b.name.eq_ignore_ascii_case(&tag.name))
+                .map(|b| b.id);
+            let id = known.unwrap_or_else(|| self.library.add_bookmark(&tag.name, tag.color));
+            if !self.library.bookmarks_of(path).iter().any(|b| b.id == id) {
+                self.library.toggle_bookmark(path, id);
+            }
+        }
+    }
+
     fn status_block(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal_ui(ui);
-        let (color, word, sub) = match &self.link {
+        let (color, word, sub, fill) = match &self.link {
             Link::Connected(s) => {
                 use sc_core::capture::CaptureState::*;
                 let (c, w) = match s.state {
-                    Active => (p.green, "Recording"),
+                    Active if s.waiting => (p.orange, "Waiting for a game"),
+                    Active => (p.red, "Recording"),
                     Paused => (p.orange, "Paused"),
                     NeedsConsent => (p.orange, "Needs permission"),
                     Stopped => (p.text_3, "Stopped"),
                 };
-                (
-                    c,
-                    w,
-                    format!(
-                        "{}s buffer \u{2022} {:.0}% full",
-                        s.buffer_secs,
-                        s.buffer_fill * 100.0
-                    ),
-                )
+                let fill = s.buffer_fill.clamp(0.0, 1.0);
+                let ready = (fill * s.buffer_secs as f32).round() as u32;
+                let sub = if s.state == Paused {
+                    "Clipping is off".to_string()
+                } else if fill >= 0.995 {
+                    format!("{} s ready", s.buffer_secs)
+                } else {
+                    format!("{ready} of {} s ready", s.buffer_secs)
+                };
+                (c, w, sub, Some((fill, s.state == Active && !s.waiting)))
             }
-            Link::Disconnected => (p.text_3, "Not running", "Start from Home".to_string()),
+            Link::Disconnected => (p.text_3, "Not running", "Start from Home".to_string(), None),
         };
         egui::Frame::none()
             .fill(p.card)
             .rounding(egui::Rounding::same(theme::radius::TILE))
             .stroke(egui::Stroke::new(1.0_f32, p.line))
-            .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+            .inner_margin(egui::Margin::symmetric(12.0, 11.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().item_spacing.y = 5.0;
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         widgets::dot(ui, color);
-                        ui.label(RichText::new(word).font(FontId::new(13.5, theme::semibold())));
+                        ui.label(
+                            RichText::new(word)
+                                .font(FontId::new(13.0, theme::semibold()))
+                                .color(p.text),
+                        );
                     });
-                    ui.label(RichText::new(sub).size(12.0).color(p.text_2));
+                    if let Some((f, live)) = fill {
+                        meter(ui, f, if live { p.accent } else { p.text_3 });
+                    }
+                    ui.label(RichText::new(sub).size(11.5).color(p.text_2));
                 });
             });
     }
@@ -447,33 +808,42 @@ impl ScApp {
             return;
         }
         let p = theme::pal(ctx);
-        let color = match t.kind {
-            ToastKind::Ok => p.green,
-            ToastKind::Warn => p.orange,
-            ToastKind::Error => p.red,
-        };
-        let glyph = match t.kind {
-            ToastKind::Ok => "\u{2713}",
-            ToastKind::Warn => "!",
-            ToastKind::Error => "\u{2715}",
-        };
+        let kind = t.kind;
         let text = t.text.clone();
         egui::Area::new(egui::Id::new("toast"))
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -22.0))
             .order(egui::Order::Tooltip)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(if p.dark {
-                        Color32::from_rgb(0x3a, 0x3a, 0x3c)
-                    } else {
-                        Color32::from_rgb(0x1d, 0x1d, 0x1f)
-                    })
+                    .fill(Color32::BLACK)
+                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(0x34)))
                     .rounding(egui::Rounding::same(theme::radius::CARD))
                     .inner_margin(egui::Margin::symmetric(18.0, 12.0))
                     .shadow(theme::float_shadow(&p))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(glyph).color(color).strong());
+                            let glyph = match kind {
+                                ToastKind::Ok => Some(sc_core::logo::Glyph::Tick),
+                                ToastKind::Error => Some(sc_core::logo::Glyph::Cross),
+                                ToastKind::Warn => None,
+                            };
+                            match glyph {
+                                Some(glyph) => {
+                                    let (mark, _) = ui.allocate_exact_size(
+                                        vec2(26.0, 26.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    widgets::paint_status(ui.painter(), mark, glyph);
+                                    ui.add_space(2.0);
+                                }
+                                None => {
+                                    let (dot, _) = ui.allocate_exact_size(
+                                        vec2(10.0, 26.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(dot.center(), 4.5, p.orange);
+                                }
+                            }
                             ui.label(RichText::new(text).color(Color32::WHITE).size(14.0));
                         });
                     });
@@ -482,10 +852,50 @@ impl ScApp {
     }
 }
 
-// ------------------------------------------------- screenshot test harness --
+/// The buffer as fifteen blocks.
+fn meter(ui: &mut egui::Ui, fill: f32, color: Color32) {
+    const BLOCKS: usize = 15;
+    let p = theme::pal_ui(ui);
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::hover());
+    let gap = 2.0;
+    let w = (bar.width() - gap * (BLOCKS - 1) as f32) / BLOCKS as f32;
+    let lit = (fill * BLOCKS as f32).round() as usize;
+    for i in 0..BLOCKS {
+        let r = egui::Rect::from_min_size(
+            egui::pos2(bar.left() + i as f32 * (w + gap), bar.top()),
+            vec2(w, bar.height()),
+        );
+        ui.painter()
+            .rect_filled(r, 1.5, if i < lit { color } else { p.card_hi });
+    }
+}
 
-/// With `SC_GUI_SHOTS=<dir>` the app walks through its screens in dark and light
-/// mode, saves a PNG of each, and exits. Used to review the design; hidden.
+/// Room left for the taskbar and the title bar.
+const SPARE: egui::Vec2 = egui::vec2(20.0, 100.0);
+
+/// The size the window should be on this screen, when it is too big for it.
+fn fitting_size(window: egui::Vec2, screen: egui::Vec2) -> Option<egui::Vec2> {
+    let most = screen - SPARE;
+    (window.x > most.x || window.y > most.y).then(|| window.min(most))
+}
+
+/// Shrinks a window that opened larger than a small screen, where its lower
+/// buttons could not be reached. True once the screen's size is known.
+fn fit_screen(ctx: &egui::Context) -> bool {
+    let (screen, window) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().inner_rect));
+    let (Some(screen), Some(window)) = (screen, window) else {
+        return false;
+    };
+    if let Some(size) = fitting_size(window.size(), screen) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
+            size.min(egui::vec2(820.0, 560.0)),
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(10.0, 10.0)));
+    }
+    true
+}
+
 struct Shot {
     dir: PathBuf,
     step: usize,
@@ -493,28 +903,60 @@ struct Shot {
     requested: bool,
 }
 
+const TAGS_EVERY: Duration = Duration::from_secs(2);
+const ASKS_EVERY: Duration = Duration::from_millis(700);
+
+fn is_picture(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|p| e.eq_ignore_ascii_case(p))
+    })
+}
+
 const SHOT_PLAN: &[(&str, bool)] = &[
     ("home", true),
     ("clips", true),
+    ("clips-spot", true),
     ("clips-bookmarks", true),
     ("clips-folders", true),
     ("clips-trimmed", true),
     ("clips-compressed", true),
     ("details", true),
+    ("details-ask", true),
     ("bookmarks", true),
     ("newfolder", true),
-    ("trim", true),
-    ("player", true),
+    ("editor", true),
+    ("editor-crop", true),
+    ("editor-rotate", true),
+    ("editor-fades", true),
+    ("editor-sound", true),
+    ("editor-text", true),
+    ("editor-save", true),
     ("wizard1", true),
     ("wizard2", true),
     ("wizard3", true),
     ("wizard4", true),
     ("settings", true),
+    ("settings-sound", true),
+    ("settings-quality", true),
+    ("settings-storage", true),
+    ("settings-hotkeys", true),
+    ("settings-card", true),
+    ("settings-look", true),
+    ("settings-system", true),
+    ("settings-addon", true),
+    ("settings-addon-on", true),
+    ("settings-search", true),
+    ("settings-dupes", true),
+    ("look-accent", true),
+    ("look-sand", true),
+    ("settings-light", false),
+    ("settings-addon-on", false),
     ("home", false),
     ("clips", false),
     ("details", false),
-    ("trim", false),
-    // These leave a dialog on screen, so they come last.
+    ("editor", false),
     ("share", true),
     ("update", true),
     ("uninstall", true),
@@ -537,8 +979,19 @@ impl Shot {
 }
 
 impl ScApp {
-    /// Sample bookmarks and notes (in the throwaway review library) so those
-    /// screens have something to show.
+    fn take_clip_tags(&mut self) {
+        if self.shot.is_some() || self.tags_read.is_some_and(|t| t.elapsed() < TAGS_EVERY) {
+            return;
+        }
+        self.tags_read = Some(Instant::now());
+        let Some(root) = sc_core::store::root() else {
+            return;
+        };
+        for note in sc_core::store::take_clip_tags(&root) {
+            self.library.set_tag(&note.path, &note.tag);
+        }
+    }
+
     fn shot_demo_data(&mut self) {
         if !self.library.bookmarks.is_empty() {
             return;
@@ -561,10 +1014,18 @@ impl ScApp {
         }
         if let Some(p) = paths.get(1) {
             self.library.toggle_bookmark(p, fail);
+            self.library.set_tag(p, "Clip that");
         }
         if let Some(p) = paths.get(2) {
             self.library.toggle_bookmark(p, funny);
             self.library.set_note(p, "Lag spike right before the flick");
+        }
+        let all = self.gallery.all_paths();
+        if let Some(p) = all.get(5) {
+            self.library.set_trimmed(p, true);
+        }
+        if let Some(p) = all.get(6) {
+            self.library.set_compressed(p, true);
         }
     }
 
@@ -573,7 +1034,6 @@ impl ScApp {
             return;
         };
         ctx.request_repaint();
-        // Save any finished screenshot and move on.
         let image = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -619,9 +1079,63 @@ impl ScApp {
             } else {
                 egui::Theme::Light
             });
-            // Never let the review run write to the real config.
             self.cfg.general.setup_complete = true;
+            let (shot_theme, shot_accent) = match name {
+                "look-accent" => ("ember".to_string(), Some("#e84576".to_string())),
+                "look-sand" => ("sand".to_string(), Some("#0b9cbd".to_string())),
+                _ => (
+                    std::env::var("SC_GUI_THEME")
+                        .unwrap_or_else(|_| if dark { "system" } else { "auto" }.into()),
+                    None,
+                ),
+            };
+            self.cfg.general.theme = shot_theme;
+            self.cfg.general.accent = shot_accent;
+            self.cfg.save.library_folders = if name == "settings-storage" {
+                vec![shot.dir.clone(), PathBuf::from(r"E:\Old clips")]
+            } else {
+                Vec::new()
+            };
             self.saved_cfg = self.cfg.clone();
+            self.settings = Default::default();
+            self.settings.addon.demo(name != "settings-addon");
+            {
+                use screens::settings::Tab;
+                match name {
+                    "settings-sound" => self.settings.tab = Tab::Sound,
+                    "settings-quality" => self.settings.tab = Tab::Quality,
+                    "settings-storage" => self.settings.tab = Tab::Storage,
+                    "settings-dupes" => {
+                        self.settings.tab = Tab::Storage;
+                        let demo = |name: &str, mb: u64| crate::dupes::Item {
+                            path: std::path::PathBuf::from(format!("{name}.mp4")),
+                            bytes: mb * 1_048_576,
+                        };
+                        let found = crate::dupes::plan(vec![
+                            demo("sc-apex-20261026-193000", 52),
+                            demo("sc-apex-20261026-193000-trim", 14),
+                            demo("sc-apex-20261026-193000-trim-10mb", 9),
+                            demo("sc-valorant-20261027-211500", 61),
+                            demo("sc-valorant-20261027-211500-25mb", 24),
+                            demo("sc-cs2-20261026-180000", 48),
+                        ]);
+                        self.settings.dupes = Some(found);
+                    }
+                    "settings-hotkeys" => self.settings.tab = Tab::Hotkeys,
+                    "settings-card" => self.settings.tab = Tab::SaveCard,
+                    "settings-look" | "look-accent" | "look-sand" => self.settings.tab = Tab::Look,
+                    "settings-system" => self.settings.tab = Tab::System,
+                    "settings-addon-on" => self.settings.tab = Tab::Addons,
+                    "settings-addon" => {
+                        self.settings.tab = Tab::Addons;
+                        {
+                            self.settings.addon.asking = true;
+                        }
+                    }
+                    "settings-search" => self.settings.query = "sound".into(),
+                    _ => {}
+                }
+            }
             self.wizard.step = match name {
                 "wizard1" => 0,
                 "wizard2" => 1,
@@ -632,20 +1146,21 @@ impl ScApp {
             self.shot_demo_data();
             self.sheet = Default::default();
             self.gallery.reset_view();
+            self.gallery.opened = self.gallery.first_video();
             self.screen = match name {
                 "home" => Screen::Dashboard,
-                "clips" | "clips-bookmarks" | "clips-folders" | "clips-trimmed"
-                | "clips-compressed" | "share" | "details" | "bookmarks" | "newfolder" => {
-                    Screen::Gallery
-                }
+                "clips" | "clips-spot" | "clips-bookmarks" | "clips-folders" | "clips-trimmed"
+                | "clips-compressed" | "share" | "details" | "details-ask" | "bookmarks"
+                | "newfolder" => Screen::Gallery,
                 "update" => Screen::Dashboard,
                 "uninstall" => Screen::Settings,
                 "update-download" | "update-forced" => Screen::Dashboard,
                 "star" => Screen::Dashboard,
-                "settings" => Screen::Settings,
-                "trim" | "player" => {
+                n if n.starts_with("settings") || n.starts_with("look") => Screen::Settings,
+                "editor" | "editor-crop" | "editor-rotate" | "editor-fades" | "editor-sound"
+                | "editor-text" | "editor-save" => {
                     let first = self.gallery.first_video();
-                    first.map(Screen::Trim).unwrap_or(Screen::Gallery)
+                    first.map(Screen::Edit).unwrap_or(Screen::Gallery)
                 }
                 _ => Screen::Wizard,
             };
@@ -659,12 +1174,30 @@ impl ScApp {
                     }
                 }
                 "clips-folders" => self.gallery.show_by(true),
-                "details" => {
+                "clips-spot" => {
+                    let last =
+                        self.gallery.all_paths().into_iter().rfind(|p| {
+                            !self.library.is_trimmed(p) && !self.library.is_compressed(p)
+                        });
+                    if let Some(p) = last {
+                        screens::gallery::spotlight(self, &p);
+                    }
+                }
+                "details" | "details-ask" => {
                     let first = self
                         .gallery
                         .all_paths()
                         .into_iter()
                         .find(|p| !self.library.is_trimmed(p));
+                    if let (Some(p), "details-ask") = (&first, name) {
+                        if let Some(h) = self.settings.addon.buttons_at("clip").into_iter().next() {
+                            self.sheet.ask = Some(screens::sheet::AskDialog::new(
+                                h,
+                                Some(p.clone()),
+                                vec!["When the clip".into(), "actually hits".into()],
+                            ));
+                        }
+                    }
                     if let Some(p) = first {
                         self.sheet.open_clip(p);
                     }
@@ -693,33 +1226,23 @@ impl ScApp {
             }
         }
         shot.waited += 1;
-        // Pick a selection (as if dragging a handle), then let it play.
-        if name == "player" && shot.waited == 40 {
-            self.trim.demo_select(3.0, 11.0);
-        }
-        if name == "player" && shot.waited == 70 {
-            self.trim.demo_play();
+        if name.starts_with("editor") && shot.waited == 60 {
+            self.editor.demo(name);
         }
         if shot.step == 0 && shot.waited == 1 {
-            // A taller window so long pages (trim, settings) fit in one picture.
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(
-                1080.0,
+                std::env::var("SC_GUI_SHOT_WIDTH")
+                    .ok()
+                    .and_then(|w| w.parse().ok())
+                    .unwrap_or(1080.0),
                 std::env::var("SC_GUI_SHOT_HEIGHT")
                     .ok()
                     .and_then(|h| h.parse().ok())
                     .unwrap_or(900.0),
             )));
         }
-        // Wait for previews to settle (including retries) before capturing.
         let settled = !self.thumbs.pending() || shot.waited > 1500;
-        if shot.waited
-            >= (if name == "trim" {
-                220
-            } else if name == "player" {
-                140
-            } else {
-                45
-            })
+        if shot.waited >= (if name.starts_with("editor") { 220 } else { 45 })
             && settled
             && !shot.requested
         {
@@ -727,5 +1250,20 @@ impl ScApp {
             shot.requested = true;
         }
         self.shot = Some(shot);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_too_big_for_the_screen_is_shrunk_and_others_are_left() {
+        let window = egui::vec2(1080.0, 720.0);
+        assert_eq!(fitting_size(window, egui::vec2(1920.0, 1080.0)), None);
+        assert_eq!(
+            fitting_size(window, egui::vec2(1280.0, 720.0)),
+            Some(egui::vec2(1080.0, 620.0))
+        );
     }
 }

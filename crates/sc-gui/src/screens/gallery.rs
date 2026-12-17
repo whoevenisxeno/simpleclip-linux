@@ -15,12 +15,9 @@ pub struct Clip {
     pub modified: SystemTime,
     pub bytes: u64,
     pub is_image: bool,
-    /// Game / app the clip came from ("Desktop" when unknown).
     pub game: String,
 }
 
-/// Which clips to list: your originals, the trimmed copies, the compressed copies, or
-/// everything.
 #[derive(Default, Clone, Copy, PartialEq)]
 enum ViewKind {
     #[default]
@@ -39,29 +36,42 @@ enum GroupBy {
     Bookmark,
 }
 
-/// Cached directory scan, so the gallery doesn't re-walk the disk on every
-/// repaint, plus the view's filters.
+pub const SPOT_FOR: Duration = Duration::from_millis(4200);
+
+pub struct Spot {
+    pub path: PathBuf,
+    pub at: Instant,
+    pub scrolled: bool,
+}
+
 #[derive(Default)]
 pub struct Cache {
+    pub opened: Option<PathBuf>,
     clips: Vec<Clip>,
     dirs: Vec<PathBuf>,
     scanned: Option<Instant>,
     search: String,
     kind: ViewKind,
     group: GroupBy,
-    /// Show only this category (a game, folder or bookmark name), if set.
     only: Option<String>,
-    /// Every sub-folder of the clips folder, including empty ones.
     folders: Vec<PathBuf>,
+    spot: Option<Spot>,
+    /// Clips picked with Ctrl or Shift, for an add-on that takes several.
+    picked: std::collections::BTreeSet<PathBuf>,
 }
 
 impl Cache {
-    /// Force a rescan on the next frame.
+    pub fn originals_count(&self, lib: &crate::library::Library) -> usize {
+        self.clips
+            .iter()
+            .filter(|c| !lib.is_trimmed(&c.path) && !lib.is_compressed(&c.path))
+            .count()
+    }
+
     pub fn rescan(&mut self) {
         self.scanned = None;
     }
 
-    /// Back to the default view (used by the design-review harness).
     pub fn reset_view(&mut self) {
         self.kind = ViewKind::Originals;
         self.group = GroupBy::Game;
@@ -69,36 +79,30 @@ impl Cache {
         self.search.clear();
     }
 
-    /// Switch the list to the trimmed clips.
     pub fn show_trimmed(&mut self) {
         self.kind = ViewKind::Trimmed;
         self.only = None;
     }
 
-    /// Switch the list to the compressed clips.
     pub fn show_compressed(&mut self) {
         self.kind = ViewKind::Compressed;
         self.only = None;
     }
 
-    /// The clip at `path`, if it is in the current listing.
     pub fn find(&self, path: &Path) -> Option<Clip> {
         self.clips.iter().find(|c| c.path == path).cloned()
     }
 
-    /// Folders a clip can be moved to: the main folder first, then each sub-folder.
     pub fn folder_choices(&self, root: &Path) -> Vec<PathBuf> {
         let mut v = vec![root.to_path_buf()];
         v.extend(self.folders.iter().cloned());
         v
     }
 
-    /// Paths of everything listed, newest first.
     pub fn all_paths(&self) -> Vec<PathBuf> {
         self.clips.iter().map(|c| c.path.clone()).collect()
     }
 
-    /// Switch the view (used by the design-review harness).
     pub fn show_by(&mut self, folder: bool) {
         self.group = if folder {
             GroupBy::Folder
@@ -107,7 +111,6 @@ impl Cache {
         };
     }
 
-    /// First video in the list (newest), for the design-review harness.
     pub fn first_video(&self) -> Option<PathBuf> {
         self.clips
             .iter()
@@ -118,9 +121,13 @@ impl Cache {
     fn refresh(&mut self, dirs: &[PathBuf], lib: &crate::library::Library) {
         let stale = self.dirs != dirs || self.scanned.is_none_or(|t| t.elapsed() > RESCAN_EVERY);
         if stale {
-            let mut clips: Vec<Clip> = dirs.iter().flat_map(|d| scan(d)).collect();
+            let mut seen = std::collections::HashSet::new();
+            let mut clips: Vec<Clip> = dirs
+                .iter()
+                .flat_map(|d| scan(d))
+                .filter(|c| seen.insert(c.path.clone()))
+                .collect();
             clips.sort_by_key(|c| std::cmp::Reverse(c.modified));
-            // Games remembered at rename time win over what the file name says.
             for c in &mut clips {
                 if let Some(g) = lib.game(&c.path) {
                     c.game = g.to_string();
@@ -134,25 +141,70 @@ impl Cache {
     }
 }
 
-/// Folders to list: the clips folder, plus the trim folder when it lives elsewhere.
-fn library_dirs(app: &ScApp) -> Vec<PathBuf> {
-    let main = app.cfg.save.resolve_dir();
-    let mut dirs = vec![main.clone()];
-    if let Some(t) = &app.cfg.save.trim_directory {
-        if !t.starts_with(&main) && !main.starts_with(t) {
-            dirs.push(t.clone());
+pub fn library_dirs(app: &ScApp) -> Vec<PathBuf> {
+    let save = &app.cfg.save;
+    let extra = save.trim_directory.iter().chain(&save.library_folders);
+    merge_dirs(save.resolve_dir(), extra)
+}
+
+pub fn merge_dirs<'a>(main: PathBuf, extra: impl IntoIterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
+    let mut rest: Vec<PathBuf> = Vec::new();
+    for d in extra {
+        if d.as_os_str().is_empty()
+            || d.starts_with(&main)
+            || rest.iter().any(|have| d.starts_with(have))
+        {
+            continue;
         }
+        rest.retain(|have| !have.starts_with(d));
+        rest.push(d.clone());
     }
-    dirs
+    std::iter::once(main).chain(rest).collect()
 }
 
 const RESCAN_EVERY: Duration = Duration::from_secs(3);
 
-/// The newest `n` items, scanning first if the cache is stale.
+pub fn video_files(app: &mut ScApp) -> Vec<(PathBuf, u64)> {
+    let dirs = library_dirs(app);
+    app.gallery.refresh(&dirs, &app.library);
+    app.gallery
+        .clips
+        .iter()
+        .filter(|c| !c.is_image)
+        .map(|c| (c.path.clone(), c.bytes))
+        .collect()
+}
+
+/// Space taken by what SimpleClip saved. Extra folders added to the library
+/// hold other things, so they are not counted.
+pub fn own_bytes(app: &mut ScApp) -> u64 {
+    let dirs = library_dirs(app);
+    app.gallery.refresh(&dirs, &app.library);
+    let save = &app.cfg.save;
+    let main = save.resolve_dir();
+    app.gallery
+        .clips
+        .iter()
+        .filter(|c| {
+            c.path.starts_with(&main)
+                || save
+                    .trim_directory
+                    .as_ref()
+                    .is_some_and(|d| c.path.starts_with(d))
+        })
+        .map(|c| c.bytes)
+        .sum()
+}
+
+/// Whether clips taking `used` bytes are past a limit of `warn_at_gb`, where
+/// zero means never warn.
+pub fn over_limit(used: u64, warn_at_gb: u32) -> bool {
+    warn_at_gb > 0 && used > u64::from(warn_at_gb) * 1_000_000_000
+}
+
 pub fn recent_clips(app: &mut ScApp, n: usize) -> Vec<Clip> {
     let dirs = library_dirs(app);
     app.gallery.refresh(&dirs, &app.library);
-    // Trimmed copies have their own list; "recent" means fresh recordings.
     app.gallery
         .clips
         .iter()
@@ -162,12 +214,13 @@ pub fn recent_clips(app: &mut ScApp, n: usize) -> Vec<Clip> {
         .collect()
 }
 
-// ---------------------------------------------------------------- scanning --
+pub fn stats(app: &mut ScApp) -> crate::stats::Stats {
+    let dirs = library_dirs(app);
+    app.gallery.refresh(&dirs, &app.library);
+    let off = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    crate::stats::Stats::compute(&app.gallery.clips, &app.library, SystemTime::now(), off)
+}
 
-/// Work out which game a clip belongs to from the `{app}` part of the default
-/// `sc-{app}-{date}` file name. A clip you've named yourself has no game in its
-/// name, so it is "Other" unless the app recorded its game when you renamed it
-/// (see `Library::game`). Folders you make are for organising, not for games.
 fn game_of(path: &Path, _root: &Path) -> String {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     if !(stem == "sc" || stem.starts_with("sc-")) {
@@ -177,7 +230,6 @@ fn game_of(path: &Path, _root: &Path) -> String {
     if parts.first() == Some(&"sc") {
         parts.remove(0);
     }
-    // Trailing date / time / "trim" / "10mb" markers aren't part of the name.
     while let Some(last) = parts.last() {
         let digits = !last.is_empty() && last.chars().all(|c| c.is_ascii_digit());
         let size = last
@@ -237,8 +289,6 @@ fn scan(dir: &Path) -> Vec<Clip> {
     clips
 }
 
-/// Small recursive directory walk (max 3 levels) so per-day / per-app subfolders
-/// are picked up without pulling in an extra crate.
 fn walkdir(root: &Path) -> Vec<PathBuf> {
     fn go(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
         if depth > 3 {
@@ -261,7 +311,6 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// All sub-folders under `root` (depth-limited), sorted, including empty ones.
 fn list_folders(root: &Path) -> Vec<PathBuf> {
     fn go(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
         if depth > 3 {
@@ -284,7 +333,6 @@ fn list_folders(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// "Main folder" for the clips folder itself, else the path inside it ("Best of / Aces").
 pub fn folder_label(dir: &Path, root: &Path) -> String {
     if dir == root {
         return "Main folder".to_string();
@@ -302,8 +350,6 @@ pub fn folder_label(dir: &Path, root: &Path) -> String {
     }
 }
 
-// -------------------------------------------------------------- formatting --
-
 fn local(t: SystemTime) -> time::OffsetDateTime {
     let utc = time::OffsetDateTime::from(t);
     time::UtcOffset::current_local_offset()
@@ -311,7 +357,6 @@ fn local(t: SystemTime) -> time::OffsetDateTime {
         .unwrap_or(utc)
 }
 
-/// "Today", "Yesterday", or "Mon 19 Oct" in the user's local time zone.
 pub fn day_label(t: SystemTime) -> String {
     const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     const MONTHS: [&str; 12] = [
@@ -326,10 +371,11 @@ pub fn day_label(t: SystemTime) -> String {
         return "Yesterday".into();
     }
     format!(
-        "{} {} {}",
+        "{} {} {} {}",
         DAYS[l.weekday().number_days_from_monday() as usize],
         l.day(),
         MONTHS[l.month() as usize - 1],
+        l.year(),
     )
 }
 
@@ -338,7 +384,6 @@ pub fn time_label(t: SystemTime) -> String {
     format!("{:02}:{:02}", l.hour(), l.minute())
 }
 
-/// "5 min ago", "Today 14:12", "Yesterday 21:03".
 pub fn ago(t: SystemTime) -> String {
     let secs = SystemTime::now()
         .duration_since(t)
@@ -352,15 +397,90 @@ pub fn ago(t: SystemTime) -> String {
 }
 
 pub fn size_label(bytes: u64) -> String {
-    const MB: f64 = 1024.0 * 1024.0;
-    if bytes as f64 >= 1024.0 * MB {
-        format!("{:.1} GB", bytes as f64 / (1024.0 * MB))
-    } else {
-        format!("{:.0} MB", bytes as f64 / MB)
+    // Decimal units, as in Compress for Discord and Clip sharing.
+    match bytes {
+        0..=999_999 => format!("{:.0} KB", bytes as f64 / 1e3),
+        1_000_000..=999_999_999 => format!("{:.0} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
 
-// ------------------------------------------------------------ file actions --
+pub fn spotlight(app: &mut ScApp, path: &Path) {
+    let lib = &app.library;
+    app.gallery.kind = if lib.is_compressed(path) {
+        ViewKind::Compressed
+    } else if lib.is_trimmed(path) {
+        ViewKind::Trimmed
+    } else {
+        ViewKind::Originals
+    };
+    app.gallery.search.clear();
+    app.gallery.only = None;
+    if !app.gallery.clips.iter().any(|c| c.path == path) {
+        app.gallery.rescan();
+    }
+    app.gallery.spot = Some(Spot {
+        path: path.to_path_buf(),
+        at: Instant::now(),
+        scrolled: false,
+    });
+}
+
+pub fn spot_glow(age: f32) -> f32 {
+    let secs = SPOT_FOR.as_secs_f32();
+    if !(0.0..secs).contains(&age) {
+        return 0.0;
+    }
+    let rise = (age / 0.25).min(1.0);
+    let fall = ((secs - age) / 0.8).min(1.0);
+    let pulse = 0.75 + 0.25 * (age * std::f32::consts::TAU * 1.4).cos();
+    rise * fall * pulse
+}
+
+fn spot_card(app: &mut ScApp, ui: &mut Ui, path: &Path, rect: egui::Rect) {
+    let Some(spot) = app.gallery.spot.as_mut().filter(|s| s.path == path) else {
+        return;
+    };
+    if !spot.scrolled {
+        spot.scrolled = true;
+        ui.scroll_to_rect(rect.expand(40.0), Some(Align::Center));
+    }
+    let age = spot.at.elapsed().as_secs_f32();
+    let k = spot_glow(age);
+    if k <= 0.0 {
+        app.gallery.spot = None;
+        return;
+    }
+    let hue = (age * 0.35).fract();
+    let a = egui::ecolor::Hsva::new(hue, 0.85, 1.0, 1.0);
+    let b = egui::ecolor::Hsva::new((hue + 0.33).fract(), 0.85, 1.0, 1.0);
+    let painter = ui.painter().with_clip_rect(rect.expand(26.0));
+    for step in 0..10 {
+        let t = step as f32 / 9.0;
+        let grow = 4.0 + t * 18.0;
+        let ca: Color32 = a.into();
+        let cb: Color32 = b.into();
+        let c = mix(ca, cb, t);
+        let fade = (1.0 - t) * (1.0 - t);
+        painter.rect_stroke(
+            rect.expand(grow),
+            Rounding::same(10.0 + grow),
+            egui::Stroke::new(2.2_f32, c.linear_multiply(k * 0.16 * fade)),
+        );
+    }
+    let c: Color32 = a.into();
+    painter.rect_stroke(
+        rect.expand(3.0),
+        Rounding::same(12.5),
+        egui::Stroke::new(3.0_f32, c.linear_multiply(k)),
+    );
+    ui.ctx().request_repaint();
+}
+
+pub fn play(app: &mut ScApp, path: &Path) {
+    app.gallery.opened = Some(path.to_path_buf());
+    open_path(path);
+}
 
 pub fn open_path(path: &Path) {
     let _ = std::process::Command::new("xdg-open")
@@ -370,8 +490,6 @@ pub fn open_path(path: &Path) {
         .spawn();
 }
 
-/// Put the clip's file on the clipboard, like Copy in a file manager, so pasting
-/// into Discord (or any chat or folder) attaches it.
 pub fn copy_file(path: &Path) -> Result<(), String> {
     let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
     let uri = format!("file://{}", percent_encode(&abs.to_string_lossy()));
@@ -453,7 +571,6 @@ pub fn reveal(path: &Path) {
     }
 }
 
-/// Send to the trash, so a mis-click isn't permanent.
 pub fn delete(path: &Path) -> bool {
     if trash::delete(path).is_ok() {
         return true;
@@ -461,19 +578,13 @@ pub fn delete(path: &Path) -> bool {
     std::fs::remove_file(path).is_ok()
 }
 
-// -------------------------------------------------------------------- view --
-
-/// One labelled section of the gallery.
 struct Group {
     label: String,
     color: Option<[u8; 3]>,
-    /// For a folder group: the folder on disk (so an empty one can be removed).
     folder: Option<PathBuf>,
     items: Vec<Clip>,
 }
 
-/// The categories a clip belongs to under a grouping (a clip can be in several
-/// bookmark groups at once).
 fn keys_of(
     c: &Clip,
     by: GroupBy,
@@ -501,9 +612,6 @@ fn keys_of(
     }
 }
 
-/// Split clips into groups. `clips` arrive newest-first, so first-seen order is
-/// already by recency. Folders are listed alphabetically (Main folder first) and
-/// bookmarks in your own order; empty folders appear when `with_empty` is set.
 fn build_groups(
     clips: &[Clip],
     by: GroupBy,
@@ -559,14 +667,47 @@ fn build_groups(
     groups
 }
 
+fn addon_buttons(app: &mut ScApp, ui: &mut Ui) {
+    let list = app.settings.addon.buttons_at("clips");
+    if list.is_empty() {
+        return;
+    }
+    let job = app.settings.addon.running().cloned();
+    let busy = job.is_some();
+    let mut hit = None;
+    let corner = ui.clip_rect().right_bottom() - vec2(26.0, 22.0);
+    egui::Area::new(egui::Id::new("clips-addon-buttons"))
+        .order(egui::Order::Middle)
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(corner)
+        .show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for (i, h) in list.iter().enumerate() {
+                    let glyph = crate::addon::glyph(&h.button.icon);
+                    let mine = job.as_ref().is_some_and(|j| j.is(h));
+                    let mut r = widgets::funky_button(ui, glyph, &h.button.label, mine);
+                    if !h.button.hint.is_empty() {
+                        r = r.on_hover_text(&h.button.hint);
+                    }
+                    if r.clicked() && !busy {
+                        hit = Some(i);
+                    }
+                }
+            });
+        });
+    if let Some(h) = hit.and_then(|i| list.get(i)) {
+        sheet::start_addon(app, h, None, ui.ctx());
+    }
+}
+
 pub fn view(app: &mut ScApp, ui: &mut Ui) {
+    crate::screens::dashboard::addon_replies(app);
     let p = pal_ui(ui);
     let dir = app.cfg.save.resolve_dir();
     let dirs = library_dirs(app);
     app.gallery.refresh(&dirs, &app.library);
 
-    // Split the listing by kind so trimmed copies aren't mixed in with originals.
-    // A compressed copy of a trimmed clip counts as compressed only.
     let compressed_count = app
         .gallery
         .clips
@@ -614,14 +755,13 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
         }),
     );
 
-    // Clips / Trimmed / All.
     ui.horizontal(|ui| {
         widgets::segmented(
             ui,
             &mut app.gallery.kind,
             &[
                 (ViewKind::Originals, &format!("Clips  {originals_count}")),
-                (ViewKind::Trimmed, &format!("Trimmed  {trimmed_count}")),
+                (ViewKind::Trimmed, &format!("Edited  {trimmed_count}")),
                 (
                     ViewKind::Compressed,
                     &format!("Compressed  {compressed_count}"),
@@ -636,7 +776,6 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
         widgets::card(ui, |ui| {
             ui.add_space(18.0);
             ui.vertical_centered(|ui| {
-                // One quiet icon, one title, one sentence, one action.
                 if theme::has_icons(ui.ctx()) {
                     ui.label(
                         RichText::new(icon::CLIPS)
@@ -669,13 +808,15 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
         return;
     }
 
+    addon_buttons(app, ui);
+
     if in_kind.is_empty() {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
             widgets::secondary(
                 ui,
                 if kind == ViewKind::Trimmed {
-                    "No trimmed clips yet. Open a clip and choose Trim."
+                    "No edited clips yet. Open a clip and choose Edit."
                 } else if kind == ViewKind::Compressed {
                     "No compressed clips yet. Open a clip and choose Compress for Discord."
                 } else {
@@ -686,6 +827,7 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
         return;
     }
     toolbar(app, ui, &dir, &in_kind);
+    picked_bar(app, ui);
     ui.add_space(8.0);
 
     let by = app.gallery.group;
@@ -705,6 +847,14 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
                 || app.library.note(&c.path).to_lowercase().contains(&needle)
                 || app
                     .library
+                    .tag(&c.path)
+                    .is_some_and(|t| t.to_lowercase().contains(&needle))
+                || app
+                    .library
+                    .source(&c.path)
+                    .is_some_and(|f| f.to_lowercase().contains(&needle))
+                || app
+                    .library
                     .bookmarks_of(&c.path)
                     .iter()
                     .any(|b| b.name.to_lowercase().contains(&needle));
@@ -713,8 +863,6 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
         .cloned()
         .collect();
 
-    // Only folders with nothing in them at all count as empty; a folder whose
-    // clips are just hidden by the Clips/Trimmed switch is not empty.
     let show_empty = needle.is_empty() && only.is_none();
     let empty_folders: Vec<PathBuf> = app
         .gallery
@@ -737,15 +885,14 @@ pub fn view(app: &mut ScApp, ui: &mut Ui) {
     render_groups(app, ui, groups, by);
 }
 
-/// Search, grouping, actions, and the category chips.
 fn toolbar(app: &mut ScApp, ui: &mut Ui, dir: &Path, clips: &[Clip]) {
     let p = pal_ui(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        // Search field.
         egui::Frame::none()
-            .fill(p.card_hi)
-            .rounding(Rounding::same(9.0))
+            .fill(p.card)
+            .stroke(egui::Stroke::new(1.0_f32, p.line))
+            .rounding(Rounding::same(theme::radius::CONTROL))
             .inner_margin(egui::Margin::symmetric(10.0, 0.0))
             .show(ui, |ui| {
                 ui.set_height(30.0);
@@ -761,7 +908,10 @@ fn toolbar(app: &mut ScApp, ui: &mut Ui, dir: &Path, clips: &[Clip]) {
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut app.gallery.search)
-                            .hint_text("Search")
+                            .hint_text(
+                                egui::RichText::new("Search")
+                                    .color(crate::theme::pal_ui(ui).text_3),
+                            )
                             .frame(false)
                             .desired_width(120.0),
                     );
@@ -801,7 +951,6 @@ fn toolbar(app: &mut ScApp, ui: &mut Ui, dir: &Path, clips: &[Clip]) {
         });
     });
 
-    // One chip per category of the current grouping, most clips first.
     let by = app.gallery.group;
     if by == GroupBy::Date {
         return;
@@ -829,7 +978,6 @@ fn toolbar(app: &mut ScApp, ui: &mut Ui, dir: &Path, clips: &[Clip]) {
     }
 }
 
-/// A category chip; bookmark chips carry their colour as a dot.
 fn chip(ui: &mut Ui, label: &str, on: bool, dot: Option<[u8; 3]>) -> bool {
     let p = pal_ui(ui);
     let font = FontId::new(13.0, egui::FontFamily::Proportional);
@@ -838,14 +986,21 @@ fn chip(ui: &mut Ui, label: &str, on: bool, dot: Option<[u8; 3]>) -> bool {
     let size = galley.size() + vec2(24.0 + lead, 12.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let (bg, fg) = if on {
-        (p.accent, Color32::WHITE)
+        (p.accent, crate::theme::on_accent(&p))
     } else if resp.hovered() {
-        (mix(p.card_hi, p.text, 0.06), p.text)
+        (mix(p.card, p.text, 0.08), p.text)
     } else {
-        (p.card_hi, p.text)
+        (p.card, p.text_2)
     };
     ui.painter()
         .rect_filled(rect, Rounding::same(size.y / 2.0), bg);
+    if !on {
+        ui.painter().rect_stroke(
+            rect,
+            Rounding::same(size.y / 2.0),
+            egui::Stroke::new(1.0_f32, p.line),
+        );
+    }
     if let Some(c) = dot {
         ui.painter().circle_filled(
             pos2(rect.left() + 14.0, rect.center().y),
@@ -902,7 +1057,6 @@ fn render_groups(app: &mut ScApp, ui: &mut Ui, groups: Vec<Group>, by: GroupBy) 
         ui.add_space(6.0);
 
         if g.items.is_empty() {
-            // An empty folder: say so, and let it be removed.
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Empty. Move clips here from a clip’s details.")
@@ -926,13 +1080,10 @@ fn render_groups(app: &mut ScApp, ui: &mut Ui, groups: Vec<Group>, by: GroupBy) 
             continue;
         }
 
-        // Responsive grid: as many ~240px cards as fit.
         let gap = 14.0;
         let avail = ui.available_width();
         let cols = (((avail + gap) / (240.0 + gap)).floor() as usize).max(1);
         let w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-        // One explicit row per `cols` cards. (A wrapping layout doesn't wrap
-        // containers like these cards, so the extra ones ran off the edge.)
         for row in g.items.chunks(cols) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -945,17 +1096,15 @@ fn render_groups(app: &mut ScApp, ui: &mut Ui, groups: Vec<Group>, by: GroupBy) 
     }
 }
 
-/// A rounded preview image (or a placeholder while it loads).
 pub fn preview(app: &mut ScApp, ui: &mut Ui, clip: &Clip, size: egui::Vec2) -> egui::Response {
     let p = pal_ui(ui);
-    let rounding = Rounding::same(10.0);
-    // Off-screen cards take their space but load nothing until scrolled into view.
+    let rounding = Rounding::same(theme::radius::TILE);
     let slot = egui::Rect::from_min_size(ui.cursor().min, size);
     if !ui.is_rect_visible(slot) {
         let (_, resp) = ui.allocate_exact_size(size, Sense::click());
         return resp;
     }
-    match app.thumbs.get(&clip.path, clip.is_image) {
+    let resp = match app.thumbs.get(&clip.path, clip.is_image) {
         Some(tex) => ui.add(
             egui::Image::new(egui::load::SizedTexture::new(tex.id(), size))
                 .fit_to_exact_size(size)
@@ -980,11 +1129,38 @@ pub fn preview(app: &mut ScApp, ui: &mut Ui, clip: &Clip, size: egui::Vec2) -> e
             );
             resp
         }
+    };
+    if !clip.is_image {
+        if let Some(len) = crate::lengths::of(ui.ctx(), &clip.path) {
+            badge(ui, resp.rect, &len);
+        }
     }
+    if app.gallery.opened.as_deref() == Some(clip.path.as_path()) {
+        let ring = resp.rect.expand(3.0);
+        ui.painter().with_clip_rect(ring.expand(4.0)).rect_stroke(
+            ring,
+            Rounding::same(12.5),
+            egui::Stroke::new(2.0_f32, p.accent.linear_multiply(0.7)),
+        );
+    }
+    resp
 }
 
-/// What to call a clip in a short list: its game if the app named it, else the
-/// name you gave it.
+/// The length in the bottom right corner of a thumbnail.
+fn badge(ui: &Ui, rect: egui::Rect, text: &str) {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        FontId::new(11.0, theme::semibold()),
+        Color32::WHITE,
+    );
+    let size = galley.size() + vec2(12.0, 4.0);
+    let tag = egui::Rect::from_min_size(rect.right_bottom() - size - vec2(7.0, 7.0), size);
+    ui.painter()
+        .rect_filled(tag, 5.0, Color32::from_black_alpha(215));
+    ui.painter()
+        .galley(tag.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
 pub fn recent_title(c: &Clip) -> String {
     if is_default_name(&c.path) {
         c.game.clone()
@@ -997,26 +1173,23 @@ pub fn recent_title(c: &Clip) -> String {
     }
 }
 
-/// Clips named by the app ("sc-game-date") show their time as the title; clips
-/// you've named yourself show that name instead.
 fn is_default_name(path: &Path) -> bool {
     path.file_stem()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s == "sc" || s.starts_with("sc-"))
 }
 
-/// The right-click menu on a clip: everything the card's buttons and the details
-/// sheet can do, without opening anything first.
 fn clip_menu(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
-    ui.set_min_width(190.0);
-    let item = |ui: &mut Ui, label: &str| ui.add(egui::Button::new(label).frame(false)).clicked();
+    ui.set_min_width(200.0);
+    widgets::menu_style(ui);
+    let item = widgets::menu_item;
 
     if item(ui, "Play") {
-        open_path(&clip.path);
+        play(app, &clip.path);
         ui.close_menu();
     }
-    if !clip.is_image && item(ui, "Trim") {
-        app.goto(Screen::Trim(clip.path.clone()));
+    if !clip.is_image && item(ui, "Edit") {
+        app.goto(Screen::Edit(clip.path.clone()));
         ui.close_menu();
     }
     ui.separator();
@@ -1032,11 +1205,20 @@ fn clip_menu(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
     }
     if !clip.is_image {
         ui.menu_button("Compress for Discord", |ui| {
-            for mb in [10u32, 25, 50] {
+            widgets::menu_style(ui);
+            for mb in [8u32, 10, 20, 25, 50, 100] {
                 if item(ui, &format!("Fit {mb} MB")) {
-                    sheet::compress_clip(app, clip, mb);
+                    app.share = Some(super::share::ShareState::compressing(
+                        clip.path.clone(),
+                        sc_core::compress::CompressOptions::with_size(mb),
+                    ));
                     ui.close_menu();
                 }
+            }
+            ui.separator();
+            if item(ui, "More options\u{2026}") {
+                app.share = Some(super::share::ShareState::choosing(clip.path.clone()));
+                ui.close_menu();
             }
         });
     }
@@ -1045,11 +1227,16 @@ fn clip_menu(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
         ui.close_menu();
     }
     ui.separator();
-    if item(ui, "Rename, notes and details\u{2026}") {
+    if item(ui, "Rename") {
+        app.sheet.start_rename(clip.path.clone());
+        ui.close_menu();
+    }
+    if item(ui, "Notes and details\u{2026}") {
         app.sheet.open_clip(clip.path.clone());
         ui.close_menu();
     }
     ui.menu_button("Bookmarks", |ui| {
+        widgets::menu_style(ui);
         let all = app.library.bookmarks.clone();
         let mine: Vec<u32> = app
             .library
@@ -1083,6 +1270,7 @@ fn clip_menu(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
         }
     });
     ui.menu_button("Move to folder", |ui| {
+        widgets::menu_style(ui);
         let root = app.cfg.save.resolve_dir();
         let here = clip
             .path
@@ -1108,6 +1296,7 @@ fn clip_menu(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
             ui.close_menu();
         }
     });
+    addon_items(app, ui, clip);
     ui.separator();
     if item(ui, "Delete") {
         sheet::delete_clip(app, clip);
@@ -1115,7 +1304,97 @@ fn clip_menu(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
     }
 }
 
-/// A clip card: preview with hover actions, then a caption, bookmarks and note.
+/// What installed add-ons can do with a clip. Nothing is added without one.
+fn addon_items(app: &mut ScApp, ui: &mut Ui, clip: &Clip) {
+    {
+        let buttons = app.settings.addon.buttons_at("clip");
+        if buttons.is_empty() {
+            return;
+        }
+        ui.separator();
+        for h in buttons {
+            let several = h.button.multi
+                && app.gallery.picked.len() > 1
+                && app.gallery.picked.contains(&clip.path);
+            let label = if several {
+                format!("{}  ({} clips)", h.button.label, app.gallery.picked.len())
+            } else {
+                h.button.label.clone()
+            };
+            if widgets::menu_item(ui, &label) {
+                if h.button.multi && h.button.ask.is_empty() {
+                    send(app, &h, &clip.path, ui.ctx());
+                } else {
+                    sheet::start_addon(app, &h, Some(clip.path.clone()), ui.ctx());
+                }
+                ui.close_menu();
+            }
+        }
+    }
+}
+
+fn sender(app: &ScApp) -> Option<crate::addon::Home> {
+    app.settings.addon.for_selection()
+}
+
+/// Presses a clip button on the selection if the clip is in it, else on the
+/// clip alone.
+fn send(app: &mut ScApp, h: &crate::addon::Home, clip: &Path, ctx: &egui::Context) {
+    let picked = if app.gallery.picked.contains(clip) {
+        std::mem::take(&mut app.gallery.picked)
+            .into_iter()
+            .collect()
+    } else {
+        vec![clip.to_path_buf()]
+    };
+    let dirs = library_dirs(app);
+    app.settings.addon.press_on(h, picked, dirs, ctx);
+}
+
+/// The bar over the library while clips are picked.
+fn picked_bar(app: &mut ScApp, ui: &mut Ui) {
+    let Some(h) = sender(app) else {
+        app.gallery.picked.clear();
+        return;
+    };
+    // Deleted or renamed clips drop out of the selection.
+    let clips = &app.gallery.clips;
+    app.gallery
+        .picked
+        .retain(|p| clips.iter().any(|c| &c.path == p));
+    let n = app.gallery.picked.len();
+    if n == 0 {
+        return;
+    }
+    if !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.gallery.picked.clear();
+        return;
+    }
+    let p = pal_ui(ui);
+    ui.add_space(10.0);
+    egui::Frame::none()
+        .fill(mix(p.card, p.accent, 0.18))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{n} selected"))
+                        .font(FontId::new(14.0, theme::semibold())),
+                );
+                if widgets::primary_button(ui, Some(icon::SHARE), &h.button.label).clicked() {
+                    if let Some(first) = app.gallery.picked.iter().next().cloned() {
+                        send(app, &h, &first, ui.ctx());
+                    }
+                }
+                if widgets::quiet_button(ui, None, "Clear").clicked() {
+                    app.gallery.picked.clear();
+                }
+            });
+        });
+}
+
 fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
     let p = pal_ui(ui);
     let h = (w * 9.0 / 16.0).round();
@@ -1124,13 +1403,23 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
         ui.spacing_mut().item_spacing.y = 5.0;
         let resp = preview(app, ui, clip, vec2(w, h));
         let rect = resp.rect;
+        spot_card(app, ui, &clip.path, rect);
         resp.context_menu(|ui| clip_menu(app, ui, clip));
         let hovered = ui.rect_contains_pointer(rect);
+        // Selecting exists only while an add-on can do something with it.
+        let sender = sender(app);
+        let selected = app.gallery.picked.contains(&clip.path);
         if resp.clicked() {
-            open_path(&clip.path);
+            let holding = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            if sender.is_some() && (holding || !app.gallery.picked.is_empty()) {
+                if !app.gallery.picked.remove(&clip.path) {
+                    app.gallery.picked.insert(clip.path.clone());
+                }
+            } else {
+                play(app, &clip.path);
+            }
         }
 
-        // A small corner label marks clips that came from a trim or a compression.
         let badge = if app.library.is_compressed(&clip.path) {
             Some("Compressed")
         } else if app.library.is_trimmed(&clip.path) {
@@ -1156,11 +1445,49 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
             ui.painter()
                 .galley(tag.center() - galley.size() / 2.0, galley, Color32::WHITE);
         }
+        if let Some(label) = app.library.tag(&clip.path) {
+            let galley = ui.painter().layout_no_wrap(
+                label.to_string(),
+                FontId::new(11.0, theme::semibold()),
+                Color32::WHITE,
+            );
+            let size = galley.size() + vec2(14.0, 6.0);
+            let tag =
+                Rect::from_min_size(pos2(rect.right() - 8.0 - size.x, rect.top() + 8.0), size);
+            ui.painter().rect_filled(
+                tag,
+                Rounding::same(tag.height() / 2.0),
+                Color32::from_rgba_unmultiplied(0x6d, 0x3b, 0xf5, 225),
+            );
+            ui.painter()
+                .galley(tag.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        }
+
+        if selected {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                Rounding::same(12.0),
+                egui::Stroke::new(2.0_f32, p.accent),
+            );
+            let tick = rect.left_bottom() + vec2(19.0, -19.0);
+            ui.painter().circle_filled(tick, 11.0, p.accent);
+            if theme::has_icons(ui.ctx()) {
+                ui.painter().text(
+                    tick,
+                    Align2::CENTER_CENTER,
+                    "\u{E73E}",
+                    FontId::new(12.0, theme::icons()),
+                    theme::on_accent(&p),
+                );
+            }
+        }
 
         if hovered {
-            // Soft scrim, a play glyph, and the quick actions along the bottom.
-            ui.painter()
-                .rect_filled(rect, Rounding::same(10.0), Color32::from_black_alpha(70));
+            ui.painter().rect_filled(
+                rect,
+                Rounding::same(theme::radius::TILE),
+                Color32::from_black_alpha(70),
+            );
             let c = rect.center();
             ui.painter()
                 .circle_filled(c, 22.0, Color32::from_white_alpha(235));
@@ -1181,48 +1508,52 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
                 pos2(rect.left() + 8.0, rect.bottom() - 40.0),
                 pos2(rect.right() - 8.0, rect.bottom() - 6.0),
             );
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar), |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if widgets::icon_button(
-                        ui,
-                        icon::MORE,
-                        "More",
-                        "Details, rename, bookmarks, notes",
-                        false,
-                    )
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+            over.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if widgets::icon_button(
+                    ui,
+                    icon::MORE,
+                    "More",
+                    "Details, rename, bookmarks, notes",
+                    false,
+                )
+                .clicked()
+                {
+                    app.sheet.open_clip(clip.path.clone());
+                }
+                if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true)
                     .clicked()
-                    {
-                        app.sheet.open_clip(clip.path.clone());
+                {
+                    if delete(&clip.path) {
+                        app.library.forget(&clip.path);
+                        app.toast("Moved to the Trash", ToastKind::Ok);
+                    } else {
+                        app.toast("Couldn’t delete that file", ToastKind::Error);
                     }
-                    if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true)
+                    app.thumbs.forget(&clip.path);
+                    app.gallery.rescan();
+                }
+                if widgets::icon_button(ui, icon::FOLDER, "Show", "Show in folder", false).clicked()
+                {
+                    reveal(&clip.path);
+                }
+                if !clip.is_image
+                    && widgets::icon_button(ui, icon::CUT, "Edit", "Edit", false).clicked()
+                {
+                    app.goto(Screen::Edit(clip.path.clone()));
+                }
+                if let Some(h) = &sender {
+                    if widgets::icon_button(ui, icon::SHARE, "Send", &h.button.hint, false)
                         .clicked()
                     {
-                        if delete(&clip.path) {
-                            app.library.forget(&clip.path);
-                            app.toast("Moved to the Trash", ToastKind::Ok);
-                        } else {
-                            app.toast("Couldn’t delete that file", ToastKind::Error);
-                        }
-                        app.thumbs.forget(&clip.path);
-                        app.gallery.rescan();
+                        send(app, h, &clip.path, ui.ctx());
                     }
-                    if widgets::icon_button(ui, icon::FOLDER, "Show", "Show in folder", false)
-                        .clicked()
-                    {
-                        reveal(&clip.path);
-                    }
-                    if !clip.is_image
-                        && widgets::icon_button(ui, icon::CUT, "Trim", "Trim", false).clicked()
-                    {
-                        app.goto(Screen::Trim(clip.path.clone()));
-                    }
-                });
+                }
             });
             ui.ctx().request_repaint();
         }
 
-        // Caption: the clip's own name if you gave it one, else when it happened.
         let when = format!("{} {}", day_label(clip.modified), time_label(clip.modified));
         let stem = clip
             .path
@@ -1267,7 +1598,6 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
         )
         .context_menu(|ui| clip_menu(app, ui, clip));
 
-        // Bookmarks (click one to browse by it) and the start of the note.
         let marks: Vec<(String, [u8; 3])> = app
             .library
             .bookmarks_of(&clip.path)
@@ -1309,6 +1639,13 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_storage_warning_starts_past_the_limit_and_can_be_off() {
+        assert!(!super::over_limit(50_000_000_000, 50));
+        assert!(super::over_limit(50_000_000_001, 50));
+        assert!(!super::over_limit(u64::MAX, 0));
+    }
+
     use super::*;
 
     #[test]
@@ -1347,7 +1684,6 @@ mod tests {
 
     #[test]
     fn game_comes_from_the_name_not_the_folder() {
-        // Folders are for organising, so a folder you made is never a "game".
         assert_eq!(g("V/Best of/sc-valorant-20261019.mp4"), "Valorant");
         assert_eq!(g("V/Best of/Triple kill.mp4"), "Other");
     }
@@ -1367,5 +1703,40 @@ mod tests {
     fn default_names_are_recognised() {
         assert!(is_default_name(Path::new("V/sc-apex-20261019.mp4")));
         assert!(!is_default_name(Path::new("V/my insane ace.mp4")));
+    }
+
+    #[test]
+    fn the_picked_clip_glows_then_fades_away() {
+        assert_eq!(spot_glow(-0.1), 0.0);
+        assert!(spot_glow(0.05) < spot_glow(0.6));
+        assert!(spot_glow(1.0) > 0.4);
+        let end = SPOT_FOR.as_secs_f32();
+        assert!(spot_glow(end - 0.05) < 0.1);
+        assert_eq!(spot_glow(end), 0.0);
+        assert_eq!(spot_glow(end + 1.0), 0.0);
+    }
+
+    #[test]
+    fn extra_folders_join_the_library_once() {
+        let p = |s: &str| PathBuf::from(s);
+        let main = p("/home/me/Videos/SimpleClip");
+        let extra = [
+            p("/mnt/old/clips"),
+            p("/home/me/Videos/SimpleClip/2026-10-01"),
+            p("/mnt/old/clips/Apex"),
+            p(""),
+            p("/mnt/games/replays/Apex"),
+            p("/mnt/games/replays"),
+            p("/mnt/old/clips"),
+        ];
+        assert_eq!(
+            merge_dirs(main.clone(), &extra),
+            [main, p("/mnt/old/clips"), p("/mnt/games/replays")]
+        );
+        let parent = [p(r"C:\Videos")];
+        assert_eq!(
+            merge_dirs(p("/home/me/Videos/SimpleClip"), &parent),
+            [p("/home/me/Videos/SimpleClip"), p(r"C:\Videos")]
+        );
     }
 }

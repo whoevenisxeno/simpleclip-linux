@@ -116,6 +116,7 @@ fn on_process(stream: &pw::stream::Stream, cap: &mut Cap) {
     s.height = h;
     s.stride = if stride == 0 { w * 4 } else { stride };
     s.has_frame = true;
+    s.serial += 1;
 }
 
 fn connect(stream: &pw::stream::StreamBox, node_id: u32) -> Result<()> {

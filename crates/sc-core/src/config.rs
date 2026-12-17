@@ -10,18 +10,24 @@ pub enum Container {
     Mkv,
 }
 
-/// How much the save card shows.
+/// The built-in sounds for a saved clip.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SaveSound {
+    #[default]
+    Shutter,
+    /// SimpleClip's own: three rising notes, one for each frame of the logo.
+    Stack,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PopupStyle {
-    /// File name, game, size, resolution, encoder and how long it took.
     #[default]
     Detailed,
-    /// One short line.
     Minimal,
 }
 
-/// Where on the screen the cards appear.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PopupPosition {
@@ -44,10 +50,20 @@ pub enum FolderPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AudioTracks {
-    /// Single mixed track (default, most compatible).
     Mixed,
-    /// Desktop on track 1, mic on track 2 (best in MKV, good for editing).
     Separate,
+}
+
+/// Whether Desktop Duplication may stand in when a game takes the screen and
+/// Graphics Capture freezes. Automatic leaves it off on NVIDIA cards, where
+/// duplicating the screen can make a game lose its mouse cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FullscreenFallback {
+    #[default]
+    Auto,
+    On,
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +72,7 @@ pub struct CaptureSettings {
     pub monitor_id: String,
     pub show_cursor: bool,
     pub target_fps: u32,
+    pub fullscreen_fallback: FullscreenFallback,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,22 +83,20 @@ pub struct AudioSettings {
     pub mic_device: Option<String>,
     pub mic_enabled: bool,
     pub tracks: AudioTracks,
-    /// Loudness of game and app sound in clips, in percent (100 = unchanged).
     pub desktop_volume: u32,
-    /// Loudness of the microphone in clips, in percent (100 = unchanged).
     pub mic_volume: u32,
+    pub sync_offset_ms: i32,
 }
 
-/// The loudest a volume slider may go, in percent.
 pub const MAX_VOLUME_PERCENT: u32 = 200;
+pub const MAX_SYNC_OFFSET_MS: i32 = 2000;
 
 impl AudioSettings {
-    /// Same capture setup, ignoring the two volumes. A volume change applies to the
-    /// running recorder on the fly; anything else here needs it restarted.
     pub fn same_capture_as(&self, other: &Self) -> bool {
         let mut a = self.clone();
         a.desktop_volume = other.desktop_volume;
         a.mic_volume = other.mic_volume;
+        a.sync_offset_ms = other.sync_offset_ms;
         a == *other
     }
 }
@@ -99,11 +114,7 @@ pub struct EncodeSettings {
     pub codec: Codec,
     pub bitrate_kbps: u32,
     pub gop_frames: u32,
-    /// Let the GPU encoder do the BGRA to YUV colour conversion instead of the CPU
-    /// (NVENC only). Lowers CPU use; falls back automatically.
     pub gpu_convert: bool,
-    /// Scale the picture down so it is at most this many pixels tall (`None` keeps the
-    /// screen's own size). Smaller pictures mean smaller files and less work.
     pub max_height: Option<u32>,
 }
 
@@ -111,24 +122,114 @@ pub struct EncodeSettings {
 #[serde(default, rename_all = "kebab-case")]
 pub struct SaveSettings {
     pub directory: Option<PathBuf>,
-    /// Where trimmed copies go. `None` puts each next to its original.
     pub trim_directory: Option<PathBuf>,
+    pub library_folders: Vec<PathBuf>,
     pub filename_template: String,
     pub folder_policy: FolderPolicy,
     pub container: Container,
     pub warn_at_gb: u32,
 }
 
-/// Global shortcuts. The daemon registers them with the compositor itself:
-/// Hyprland binds (a managed config snippet), or the GlobalShortcuts portal on
-/// KDE and GNOME. On any other compositor, bind a key to `sc save` yourself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct HotkeySettings {
     pub save: String,
     pub screenshot: String,
-    /// Brings the SimpleClip window up (empty turns it off).
     pub open: String,
+    pub extra: Vec<ExtraHotkey>,
+}
+
+pub const MAX_EXTRA_HOTKEYS: usize = 12;
+pub const SAVE_LAST_CHOICES: [u32; 6] = [10, 15, 30, 60, 120, 300];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HotkeyAction {
+    SaveLast,
+    Screenshot,
+    TogglePause,
+    OpenApp,
+    OpenFolder,
+}
+
+impl HotkeyAction {
+    pub const ALL: [HotkeyAction; 5] = [
+        HotkeyAction::SaveLast,
+        HotkeyAction::Screenshot,
+        HotkeyAction::TogglePause,
+        HotkeyAction::OpenApp,
+        HotkeyAction::OpenFolder,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HotkeyAction::SaveLast => "Save the last…",
+            HotkeyAction::Screenshot => "Take a screenshot",
+            HotkeyAction::TogglePause => "Pause or resume recording",
+            HotkeyAction::OpenApp => "Open SimpleClip",
+            HotkeyAction::OpenFolder => "Open the clips folder",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct ExtraHotkey {
+    pub keys: String,
+    pub action: HotkeyAction,
+    pub secs: u32,
+}
+
+impl Default for ExtraHotkey {
+    fn default() -> Self {
+        Self {
+            keys: String::new(),
+            action: HotkeyAction::SaveLast,
+            secs: 30,
+        }
+    }
+}
+
+impl ExtraHotkey {
+    pub fn describe(&self) -> String {
+        match self.action {
+            HotkeyAction::SaveLast => format!("Save the last {}", describe_secs(self.secs)),
+            other => other.label().to_string(),
+        }
+    }
+}
+
+pub fn describe_secs(secs: u32) -> String {
+    if secs >= 60 && secs.is_multiple_of(60) {
+        let m = secs / 60;
+        format!("{m} minute{}", if m == 1 { "" } else { "s" })
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
+impl HotkeySettings {
+    pub fn duplicate_of(&self, index: usize) -> Option<String> {
+        let keys = self.extra.get(index)?.keys.trim().to_ascii_uppercase();
+        if keys.is_empty() {
+            return None;
+        }
+        let same = |other: &str| other.trim().to_ascii_uppercase() == keys;
+        if same(&self.save) {
+            return Some("Save clip".to_string());
+        }
+        if same(&self.screenshot) {
+            return Some("Take screenshot".to_string());
+        }
+        if same(&self.open) {
+            return Some("Open SimpleClip".to_string());
+        }
+        self.extra
+            .iter()
+            .take(index)
+            .find(|e| same(&e.keys))
+            .map(|e| e.describe())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,39 +237,30 @@ pub struct HotkeySettings {
 pub struct GeneralSettings {
     pub update_check: bool,
     pub save_sound: bool,
-    /// Sound file to play on save (`None` plays the built-in one).
+    pub update_sound: bool,
     pub save_sound_file: Option<PathBuf>,
-    /// How much the save card shows.
+    pub save_sound_style: SaveSound,
     pub popup_style: PopupStyle,
-    /// Where the cards appear.
     pub popup_position: PopupPosition,
-    /// Slide the cards in and out instead of just showing them.
     pub popup_animation: bool,
-    /// The user opened the GitHub page from the star reminder (or asked not to be asked
-    /// again), so it never shows again.
     pub star_prompt_done: bool,
-    /// Earliest time (seconds since 1970) the star reminder may show next.
     pub star_prompt_next: Option<u64>,
-    /// Which settings migrations have run (so each runs only once on an old file).
     pub settings_version: Option<u32>,
-    /// The app version that last ran, so an update can say "Updated to ...".
     pub last_version: Option<String>,
-    /// Colour theme id ("system" follows the desktop light/dark; the app knows the others).
     pub theme: String,
-    /// Optional accent colour as `#rrggbb`, drawn over the theme's own.
     pub accent: Option<String>,
-    /// After saving a trim, offer to copy the clip or compress it for Discord.
     pub share_prompt: bool,
-    /// Show the game you are in and how long you have been clipping on your Discord
-    /// profile (only does anything while the Discord app is running).
     pub discord_presence: bool,
     pub notify: bool,
     pub post_save_hook: Option<PathBuf>,
-    /// Start the daemon at login. On by default; the daemon keeps the XDG
-    /// autostart entry in step with this.
+    /// Record only while a game is open.
+    pub games_only: bool,
+    /// Programs to treat as games too, by file name, such as `mygame.exe`.
+    pub extra_games: Vec<String>,
     pub autostart: bool,
-    /// Set once the first-launch wizard finishes, so it never runs again.
     pub setup_complete: bool,
+    /// Write much more detail to the log. Read when the service starts.
+    pub debug_logging: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -181,6 +273,67 @@ pub struct Config {
     pub save: SaveSettings,
     pub hotkeys: HotkeySettings,
     pub general: GeneralSettings,
+    pub events: EventsSettings,
+    pub addons: AddonSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct AddonSettings {
+    pub auto_update: bool,
+}
+
+impl Default for AddonSettings {
+    fn default() -> Self {
+        Self { auto_update: true }
+    }
+}
+
+pub const EVENT_SAVE_CHOICES: [u32; 5] = [10, 15, 20, 30, 60];
+pub const EVENT_MAX_KILLS: u32 = 5;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct EventsSettings {
+    pub enabled: bool,
+    pub cs2: bool,
+    pub league: bool,
+    pub r6: bool,
+    pub dota2: bool,
+    pub min_kills: u32,
+    pub save_secs: u32,
+    pub test_mode: bool,
+}
+
+impl Default for EventsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cs2: true,
+            league: true,
+            r6: true,
+            dota2: true,
+            min_kills: 2,
+            save_secs: 20,
+            test_mode: false,
+        }
+    }
+}
+
+impl EventsSettings {
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=EVENT_MAX_KILLS).contains(&self.min_kills) {
+            return Err(Error::Config(format!(
+                "events.min-kills must be 1..={EVENT_MAX_KILLS}"
+            )));
+        }
+        if !(5..=MAX_REPLAY_SECS).contains(&self.save_secs) {
+            return Err(Error::Config(format!(
+                "events.save-secs must be 5..={MAX_REPLAY_SECS}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl Default for CaptureSettings {
@@ -189,6 +342,7 @@ impl Default for CaptureSettings {
             monitor_id: String::new(),
             show_cursor: true,
             target_fps: 60,
+            fullscreen_fallback: FullscreenFallback::Auto,
         }
     }
 }
@@ -199,11 +353,11 @@ impl Default for AudioSettings {
             desktop_enabled: true,
             desktop_device: String::new(),
             mic_device: None,
-            // On by default; the wizard and Settings let you turn it off.
             mic_enabled: true,
             tracks: AudioTracks::Mixed,
             desktop_volume: 100,
             mic_volume: 100,
+            sync_offset_ms: 0,
         }
     }
 }
@@ -213,6 +367,17 @@ impl Default for BufferSettings {
         Self {
             replay_duration_secs: 30,
             ram_cap_mb: 2048,
+        }
+    }
+}
+
+impl EncodeSettings {
+    /// The video bitrate actually used. HEVC holds the same picture in less, so
+    /// it is given about two thirds of what H.264 gets at the chosen quality.
+    pub fn video_kbps(&self) -> u32 {
+        match self.codec {
+            Codec::Hevc => (u64::from(self.bitrate_kbps) * 65 / 100) as u32,
+            _ => self.bitrate_kbps,
         }
     }
 }
@@ -234,6 +399,7 @@ impl Default for SaveSettings {
         Self {
             directory: None,
             trim_directory: None,
+            library_folders: Vec::new(),
             filename_template: "sc-{app}-{date}".to_string(),
             folder_policy: FolderPolicy::PerDay,
             container: Container::Mp4,
@@ -248,19 +414,17 @@ impl Default for HotkeySettings {
             save: "ALT+F10".to_string(),
             screenshot: "ALT+F9".to_string(),
             open: "ALT+F8".to_string(),
+            extra: Vec::new(),
         }
     }
 }
 
 impl SaveSettings {
-    /// Where clips are written: the configured directory, else a `SimpleClip`
-    /// subfolder of the user's Videos folder, so clips don't mix with everything
-    /// else living in Videos.
     pub fn resolve_dir(&self) -> PathBuf {
         if let Some(dir) = &self.directory {
             return dir.clone();
         }
-        let videos = directories::UserDirs::new().and_then(|d| d.video_dir().map(PathBuf::from));
+        let videos = crate::paths::videos();
         match videos {
             Some(v) => v.join("SimpleClip"),
             None => PathBuf::from("."),
@@ -273,7 +437,9 @@ impl Default for GeneralSettings {
         Self {
             update_check: true,
             save_sound: true,
+            update_sound: true,
             save_sound_file: None,
+            save_sound_style: SaveSound::Shutter,
             popup_style: PopupStyle::Detailed,
             popup_position: PopupPosition::TopRight,
             popup_animation: true,
@@ -287,18 +453,20 @@ impl Default for GeneralSettings {
             discord_presence: true,
             notify: true,
             post_save_hook: None,
+            games_only: false,
+            extra_games: Vec::new(),
             autostart: true,
             setup_complete: false,
+            debug_logging: false,
         }
     }
 }
 
-const MAX_REPLAY_SECS: u32 = 300; // hard cap: 5 minutes (§6.2)
+const MAX_REPLAY_SECS: u32 = 300;
 
 impl Config {
-    /// `~/.config/simpleclip/config.toml` (XDG) or `%APPDATA%\SimpleClip\config.toml`.
     pub fn default_path() -> Result<PathBuf> {
-        let dirs = directories::ProjectDirs::from("", "", "SimpleClip")
+        let dirs = crate::paths::dirs()
             .ok_or_else(|| Error::Config("cannot resolve config directory".into()))?;
         Ok(dirs.config_dir().join("config.toml"))
     }
@@ -308,9 +476,13 @@ impl Config {
             return Err(Error::ConfigMissing(path.to_path_buf()));
         }
         let text = std::fs::read_to_string(path)?;
+        // Nothing at all is a file caught half written, or lost. Reading it as
+        // a very old config would save the defaults over your settings.
+        if text.trim().is_empty() {
+            return Err(Error::Config("the settings file is empty".into()));
+        }
         let mut cfg: Config = toml::from_str(&text).map_err(|e| Error::Config(e.to_string()))?;
         if cfg.general.settings_version.is_none() {
-            // 1: "Lower CPU use" became the default. Applied once to older files.
             cfg.encode.gpu_convert = true;
             cfg.general.settings_version = Some(1);
             let _ = cfg.save(path);
@@ -319,10 +491,6 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Load the config, or start fresh if it can not be used. A missing file is
-    /// created with the defaults. A file that will not parse or fails validation
-    /// is moved aside as `config.toml.bad` (never deleted) and replaced with the
-    /// defaults, so a damaged file can not stop SimpleClip from starting.
     pub fn load_or_recover(path: &std::path::Path) -> Self {
         match Self::load(path) {
             Ok(cfg) => cfg,
@@ -346,18 +514,28 @@ impl Config {
             std::fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
-        std::fs::write(path, text)?;
+        // Written beside it and moved into place, so a reader sees the old
+        // settings or the new ones and never part of a file.
+        let part = path.with_extension(format!("toml.{}.part", std::process::id()));
+        std::fs::write(&part, text)?;
+        let mut tries = 0;
+        while let Err(e) = std::fs::rename(&part, path) {
+            // Something scanning the file can hold it for a moment.
+            tries += 1;
+            if tries == 5 {
+                let _ = std::fs::remove_file(&part);
+                return Err(e.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20 * tries));
+        }
         Ok(())
     }
 }
 
 impl Config {
-    /// Rough RAM the ring buffer will occupy: duration x bitrate across tracks.
-    /// The wizard shows this and refuses to exceed `buffer.ram_cap_mb` rather
-    /// than silently degrading quality (§6.2).
     pub fn estimated_buffer_mb(&self) -> u32 {
         let audio_kbps = if self.audio.mic_enabled { 320 } else { 160 };
-        let total_kbps = self.encode.bitrate_kbps + audio_kbps;
+        let total_kbps = self.encode.video_kbps() + audio_kbps;
         let bytes = (total_kbps as u64 * 1000 / 8) * self.buffer.replay_duration_secs as u64;
         (bytes / (1024 * 1024)) as u32
     }
@@ -388,6 +566,27 @@ impl Config {
                 "audio volumes must be 0..={MAX_VOLUME_PERCENT}"
             )));
         }
+        if self.audio.sync_offset_ms.abs() > MAX_SYNC_OFFSET_MS {
+            return Err(Error::Config(format!(
+                "audio.sync-offset-ms must be within {MAX_SYNC_OFFSET_MS}"
+            )));
+        }
+        if self.hotkeys.extra.len() > MAX_EXTRA_HOTKEYS {
+            return Err(Error::Config(format!(
+                "hotkeys.extra can have at most {MAX_EXTRA_HOTKEYS} shortcuts"
+            )));
+        }
+        if self
+            .hotkeys
+            .extra
+            .iter()
+            .any(|e| e.action == HotkeyAction::SaveLast && !(1..=MAX_REPLAY_SECS).contains(&e.secs))
+        {
+            return Err(Error::Config(format!(
+                "hotkeys.extra secs must be 1..={MAX_REPLAY_SECS}"
+            )));
+        }
+        self.events.validate()?;
         let est = self.estimated_buffer_mb();
         if est > self.buffer.ram_cap_mb {
             return Err(Error::Config(format!(
@@ -401,7 +600,38 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hevc_is_given_about_two_thirds_of_the_h264_bitrate() {
+        let mut e = super::EncodeSettings::default();
+        assert_eq!(e.video_kbps(), 8_000);
+        e.codec = crate::encode::Codec::Hevc;
+        assert_eq!(e.video_kbps(), 5_200);
+    }
+
     use super::*;
+
+    #[test]
+    fn an_empty_file_is_never_taken_for_old_settings() {
+        let dir = std::env::temp_dir().join(format!("sc-config-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        assert!(Config::load(&path).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "",
+            "left as it was"
+        );
+        Config::default().save(&path).unwrap();
+        Config::default().save(&path).unwrap();
+        assert!(Config::load(&path).is_ok());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no part files left"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn default_config_is_valid() {
@@ -475,5 +705,155 @@ mod recovery_tests {
         assert!(dir.join("config.toml.bad").exists());
         assert!(Config::load(&path).is_ok(), "defaults were written back");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod extra_hotkey_tests {
+    use super::*;
+
+    fn extra(keys: &str, action: HotkeyAction, secs: u32) -> ExtraHotkey {
+        ExtraHotkey {
+            keys: keys.into(),
+            action,
+            secs,
+        }
+    }
+
+    #[test]
+    fn a_config_without_extra_shortcuts_has_none() {
+        let cfg: Config = toml::from_str("[hotkeys]\nsave = \"CTRL+G\"\n").unwrap();
+        assert!(cfg.hotkeys.extra.is_empty());
+    }
+
+    #[test]
+    fn extra_shortcuts_survive_a_round_trip() {
+        let mut cfg = Config::default();
+        cfg.hotkeys.extra = vec![
+            extra("CTRL+F1", HotkeyAction::SaveLast, 120),
+            extra("CTRL+F2", HotkeyAction::TogglePause, 30),
+            extra("", HotkeyAction::OpenFolder, 30),
+        ];
+        let text = toml::to_string(&cfg).unwrap();
+        assert!(text.contains("save-last"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.hotkeys.extra, cfg.hotkeys.extra);
+    }
+
+    #[test]
+    fn a_shortcut_missing_its_length_gets_thirty_seconds() {
+        let cfg: Config =
+            toml::from_str("[[hotkeys.extra]]\nkeys = \"F5\"\naction = \"save-last\"\n").unwrap();
+        assert_eq!(cfg.hotkeys.extra[0].secs, 30);
+    }
+
+    #[test]
+    fn silly_lengths_and_too_many_shortcuts_are_refused() {
+        let mut cfg = Config::default();
+        cfg.hotkeys.extra = vec![extra("F5", HotkeyAction::SaveLast, 0)];
+        assert!(cfg.validate().is_err());
+        cfg.hotkeys.extra = vec![extra("F5", HotkeyAction::SaveLast, 301)];
+        assert!(cfg.validate().is_err());
+        cfg.hotkeys.extra = vec![extra("F5", HotkeyAction::SaveLast, 300)];
+        assert!(cfg.validate().is_ok());
+        cfg.hotkeys.extra = (0..=MAX_EXTRA_HOTKEYS)
+            .map(|i| extra(&format!("F{}", i + 1), HotkeyAction::Screenshot, 30))
+            .collect();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn a_length_only_matters_for_saving() {
+        let mut cfg = Config::default();
+        cfg.hotkeys.extra = vec![extra("F5", HotkeyAction::Screenshot, 0)];
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn descriptions_read_naturally() {
+        assert_eq!(
+            extra("F5", HotkeyAction::SaveLast, 15).describe(),
+            "Save the last 15 seconds"
+        );
+        assert_eq!(
+            extra("F5", HotkeyAction::SaveLast, 120).describe(),
+            "Save the last 2 minutes"
+        );
+        assert_eq!(
+            extra("F5", HotkeyAction::SaveLast, 60).describe(),
+            "Save the last 1 minute"
+        );
+        assert_eq!(
+            extra("F5", HotkeyAction::TogglePause, 30).describe(),
+            "Pause or resume recording"
+        );
+    }
+
+    #[test]
+    fn duplicates_name_what_they_clash_with() {
+        let mut h = HotkeySettings::default();
+        h.extra = vec![
+            extra("alt+f10", HotkeyAction::Screenshot, 30),
+            extra("CTRL+F1", HotkeyAction::SaveLast, 60),
+            extra("ctrl+f1", HotkeyAction::OpenApp, 30),
+            extra("", HotkeyAction::OpenApp, 30),
+            extra("CTRL+F9", HotkeyAction::OpenApp, 30),
+        ];
+        assert_eq!(h.duplicate_of(0).as_deref(), Some("Save clip"));
+        assert_eq!(h.duplicate_of(1), None);
+        assert_eq!(h.duplicate_of(2).as_deref(), Some("Save the last 1 minute"));
+        assert_eq!(h.duplicate_of(3), None);
+        assert_eq!(h.duplicate_of(4), None);
+        assert_eq!(h.duplicate_of(9), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod events_tests {
+    use super::*;
+
+    #[test]
+    fn game_events_start_switched_off() {
+        let cfg = Config::default();
+        assert!(!cfg.events.enabled);
+        assert_eq!(cfg.events.min_kills, 2);
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn an_old_config_has_no_events_section() {
+        let cfg: Config = toml::from_str("[hotkeys]\nsave = \"CTRL+G\"\n").unwrap();
+        assert_eq!(cfg.events, EventsSettings::default());
+    }
+
+    #[test]
+    fn the_events_section_round_trips() {
+        let mut cfg = Config::default();
+        cfg.events = EventsSettings {
+            enabled: true,
+            cs2: false,
+            league: true,
+            r6: false,
+            dota2: true,
+            min_kills: 3,
+            save_secs: 30,
+            test_mode: true,
+        };
+        let back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.events, cfg.events);
+    }
+
+    #[test]
+    fn silly_event_settings_are_refused() {
+        for (kills, secs) in [(0, 20), (6, 20), (2, 4), (2, 301)] {
+            let events = EventsSettings {
+                min_kills: kills,
+                save_secs: secs,
+                ..Default::default()
+            };
+            assert!(events.validate().is_err(), "{kills} {secs}");
+        }
     }
 }

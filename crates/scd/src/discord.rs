@@ -1,11 +1,3 @@
-//! Discord Rich Presence: shows the game you are in and how long you have been
-//! clipping on your Discord profile.
-//!
-//! It talks to the Discord app running on this PC through its local socket
-//! (`$XDG_RUNTIME_DIR/discord-ipc-N`), the same way games do. Nothing is sent from here
-//! over the network; the Discord app shows what it is told. If Discord is not
-//! running the thread just keeps checking quietly.
-
 use crate::state::Daemon;
 use sc_core::capture::CaptureState;
 use std::io::{Read, Write};
@@ -13,27 +5,23 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The Discord application this presence belongs to (its name is what Discord
-/// shows after "Playing").
 const APP_ID: &str = "1562536909262164019";
 
-/// The button on the status: Discord allows 32 characters of label.
 const BUTTON_LABEL: &str = "Get SimpleClip";
 const REPO_URL: &str = "https://github.com/whoevenisxeno/simpleclip-linux";
 
-/// Discord drops presence updates that come faster than this.
+/// Where Discord loads the status pictures from.
+const ART: &str =
+    "https://raw.githubusercontent.com/whoevenisxeno/simpleclip-linux/main/assets/discord";
+
 const MIN_GAP: Duration = Duration::from_secs(15);
-/// How often to look for a change, or for Discord to start.
 const POLL: Duration = Duration::from_secs(5);
-/// How long a game stays on the profile after it leaves the front (an Alt-Tab to
-/// chat or a browser), before it counts as no longer playing.
 const GRACE: Duration = Duration::from_secs(90);
 
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
 
-/// One packet on the socket: opcode, length, then JSON.
 fn encode(op: u32, json: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + json.len());
     out.extend_from_slice(&op.to_le_bytes());
@@ -42,24 +30,47 @@ fn encode(op: u32, json: &str) -> Vec<u8> {
     out
 }
 
-/// What the profile shows. Two different values mean a new update is due.
 #[derive(Clone, PartialEq, Debug)]
 struct Presence {
     game: String,
+    /// Where Discord keeps the game's picture, when it knows the game.
+    game_picture: Option<String>,
     paused: bool,
-    /// Unix seconds when this game session began, for Discord's "elapsed" counter.
     started: u64,
+    accent: [u8; 3],
 }
 
-/// The `SET_ACTIVITY` message for a presence (or clearing it with `None`).
+fn picture(p: &Presence) -> String {
+    let name = if p.paused {
+        "paused"
+    } else {
+        sc_core::logo::shared_art(p.accent)
+    };
+    format!("{ART}/{name}.png")
+}
+
 fn activity_message(presence: Option<&Presence>, pid: u32, nonce: u64) -> String {
     let activity = presence.map(|p| {
+        // The game's own picture with the SimpleClip mark in its corner, or
+        // the mark alone when the game is not one Discord knows.
+        let assets = match &p.game_picture {
+            Some(game) => serde_json::json!({
+                "large_image": game,
+                "large_text": p.game,
+                "small_image": picture(p),
+                "small_text": "SimpleClip",
+            }),
+            None => serde_json::json!({ "large_image": picture(p), "large_text": "SimpleClip" }),
+        };
         serde_json::json!({
-            "details": format!("Playing {}", p.game),
-            "state": if p.paused { "Replay buffer paused" } else { "Clipping with SimpleClip" },
+            "details": format!("Clipping {}", p.game),
+            "state": if p.paused {
+                "with SimpleClip (paused)"
+            } else {
+                "with SimpleClip"
+            },
+            "assets": assets,
             "timestamps": { "start": p.started },
-            // A button under the status for other people (Discord does not show
-            // your own buttons to you).
             "buttons": [{ "label": BUTTON_LABEL, "url": REPO_URL }],
         })
     });
@@ -71,7 +82,6 @@ fn activity_message(presence: Option<&Presence>, pid: u32, nonce: u64) -> String
     .to_string()
 }
 
-/// An open connection to the Discord app.
 struct Conn {
     pipe: UnixStream,
     nonce: u64,
@@ -90,7 +100,6 @@ fn socket_paths(n: u32) -> Vec<PathBuf> {
 }
 
 impl Conn {
-    /// Find the running Discord app and say hello. Discord may be on any of ten sockets.
     fn open() -> Option<Self> {
         for n in 0..10 {
             let Some(pipe) = socket_paths(n)
@@ -103,8 +112,6 @@ impl Conn {
             let _ = pipe.set_write_timeout(Some(Duration::from_secs(5)));
             let mut conn = Conn { pipe, nonce: 0 };
             let hello = serde_json::json!({ "v": 1, "client_id": APP_ID }).to_string();
-            // Discord answers with a READY event; anything else (a bad app id, a
-            // close) means this is not a usable connection.
             match conn.send(OP_HANDSHAKE, &hello) {
                 Ok(reply) if reply.contains("READY") => return Some(conn),
                 Ok(reply) => tracing::warn!(%reply, "discord refused the handshake"),
@@ -114,8 +121,6 @@ impl Conn {
         None
     }
 
-    /// Write a packet and read Discord's reply. Any failure means the connection is
-    /// dead (Discord closed or restarted) and the caller should drop it.
     fn send(&mut self, op: u32, json: &str) -> std::io::Result<String> {
         self.pipe.write_all(&encode(op, json))?;
         let mut header = [0u8; 8];
@@ -131,7 +136,7 @@ impl Conn {
             ));
         }
         let reply = String::from_utf8_lossy(&body).into_owned();
-        tracing::debug!(%reply, "discord reply");
+        tracing::debug!(summary = %summarize(&reply), "discord reply");
         Ok(reply)
     }
 
@@ -142,6 +147,27 @@ impl Conn {
     }
 }
 
+/// What a reply is, without the account details Discord puts in it.
+fn summarize(reply: &str) -> String {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(reply) else {
+        return "unreadable".into();
+    };
+    let word = |key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .unwrap_or("-")
+            .to_string()
+    };
+    let mut out = format!("cmd={} evt={}", word("cmd"), word("evt"));
+    if let Some(code) = v.pointer("/data/code") {
+        out.push_str(&format!(" code={code}"));
+    }
+    if let Some(m) = v.pointer("/data/message").and_then(|m| m.as_str()) {
+        out.push_str(&format!(" message={m}"));
+    }
+    out
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -149,8 +175,6 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Keep the Discord profile in step with what SimpleClip is doing, until the
-/// process ends.
 pub fn spawn(daemon: Daemon) {
     std::thread::Builder::new()
         .name("sc-discord".into())
@@ -158,33 +182,32 @@ pub fn spawn(daemon: Daemon) {
         .expect("discord thread");
 }
 
-/// One game being played: its name, when this session began, and when it was
-/// last the program in front.
 struct Session {
     game: String,
+    game_picture: Option<String>,
     started: u64,
     last_seen: Instant,
 }
 
-/// Move the session on given the game now in front (`None` when what is in front
-/// is not a game). Alt-tabbing out for a minute or two keeps the session; a
-/// different game, or being away longer, starts a fresh one.
 fn next_session(
     current: Option<Session>,
-    seen: Option<String>,
+    seen: Option<(String, Option<String>)>,
     now: Instant,
     unix: u64,
 ) -> Option<Session> {
     match (current, seen) {
-        (Some(mut s), Some(g)) if s.game == g => {
+        (Some(mut s), Some((g, picture))) if s.game == g => {
             s.last_seen = now;
+            s.game_picture = picture.or(s.game_picture);
             Some(s)
         }
-        (_, Some(g)) => Some(Session {
+        (_, Some((g, picture))) => Session {
             game: g,
+            game_picture: picture,
             started: unix,
             last_seen: now,
-        }),
+        }
+        .into(),
         (Some(s), None) if now.duration_since(s.last_seen) < GRACE => Some(s),
         (_, None) => None,
     }
@@ -198,14 +221,27 @@ fn run(daemon: Daemon) {
     let mut warned = false;
     loop {
         std::thread::sleep(POLL);
-        let enabled = daemon.config.read().unwrap().general.discord_presence;
+        let (enabled, accent) = {
+            let cfg = daemon.config.read().unwrap();
+            let g = &cfg.general;
+            (
+                g.discord_presence,
+                sc_core::look::look(&g.theme, g.accent.as_deref(), true).accent,
+            )
+        };
         let state = daemon.capture_state();
         let clipping = matches!(state, CaptureState::Active | CaptureState::Paused);
 
-        // Only a real game counts; the browser, the desktop and every other
-        // program show nothing at all.
         let seen = if enabled && clipping {
-            crate::lin::foreground().and_then(|fg| crate::games::detect(&fg))
+            crate::lin::foreground().and_then(|fg| {
+                let found = crate::games::detect(&fg)?;
+                // Discord's own name and picture, when it knows the game.
+                let known = crate::lin::game_program(&fg).and_then(|p| crate::gamelist::find(&p));
+                Some(match known {
+                    Some(g) => (g.name, Some(g.picture)),
+                    None => (found, None),
+                })
+            })
         } else {
             None
         };
@@ -216,12 +252,13 @@ fn run(daemon: Daemon) {
         };
         let want = session.as_ref().map(|s| Presence {
             game: s.game.clone(),
+            game_picture: s.game_picture.clone(),
             paused: state == CaptureState::Paused,
             started: s.started,
+            accent,
         });
 
         let Some(want) = want else {
-            // Not in a game: take any status down, and do not even talk to Discord.
             if shown.take().is_some() {
                 if let Some(c) = conn.as_mut() {
                     if c.set(None).is_err() {
@@ -283,16 +320,23 @@ mod tests {
     fn presence_shows_game_and_start_time() {
         let p = Presence {
             game: "Valorant".into(),
+            game_picture: None,
             paused: false,
             started: 1_700_000_000,
+            accent: [0xec, 0x48, 0x99],
         };
         let v: serde_json::Value =
             serde_json::from_str(&activity_message(Some(&p), 42, 7)).unwrap();
         assert_eq!(v["cmd"], "SET_ACTIVITY");
         assert_eq!(v["args"]["pid"], 42);
         assert_eq!(v["nonce"], "7");
-        assert_eq!(v["args"]["activity"]["details"], "Playing Valorant");
-        assert_eq!(v["args"]["activity"]["state"], "Clipping with SimpleClip");
+        assert_eq!(v["args"]["activity"]["details"], "Clipping Valorant");
+        assert_eq!(v["args"]["activity"]["state"], "with SimpleClip");
+        let image = v["args"]["activity"]["assets"]["large_image"]
+            .as_str()
+            .unwrap();
+        assert!(image.ends_with("/assets/discord/pink.png"), "{image}");
+        assert!(image.len() <= 256);
         assert_eq!(
             v["args"]["activity"]["timestamps"]["start"],
             1_700_000_000u64
@@ -303,14 +347,15 @@ mod tests {
     fn status_has_one_button_to_the_repo() {
         let p = Presence {
             game: "Apex Legends".into(),
+            game_picture: None,
             paused: false,
             started: 1,
+            accent: [0xec, 0x48, 0x99],
         };
         let v: serde_json::Value = serde_json::from_str(&activity_message(Some(&p), 1, 1)).unwrap();
         let buttons = v["args"]["activity"]["buttons"].as_array().unwrap();
         assert_eq!(buttons.len(), 1);
         assert_eq!(buttons[0]["url"], REPO_URL);
-        // Discord's limits: 32 characters of label, 512 of address.
         assert!(BUTTON_LABEL.chars().count() <= 32);
         assert!(REPO_URL.len() <= 512 && REPO_URL.starts_with("https://"));
     }
@@ -319,11 +364,64 @@ mod tests {
     fn paused_reads_sensibly() {
         let p = Presence {
             game: "Apex Legends".into(),
+            game_picture: None,
             paused: true,
             started: 1,
+            accent: [0xec, 0x48, 0x99],
         };
         let v: serde_json::Value = serde_json::from_str(&activity_message(Some(&p), 1, 1)).unwrap();
-        assert_eq!(v["args"]["activity"]["state"], "Replay buffer paused");
+        assert_eq!(v["args"]["activity"]["state"], "with SimpleClip (paused)");
+        assert!(picture(&p).ends_with("/paused.png"));
+    }
+
+    #[test]
+    fn a_known_game_shows_its_picture_with_the_simpleclip_mark_in_the_corner() {
+        let p = Presence {
+            game: "Counter-Strike 2".into(),
+            game_picture: Some("https://cdn.discordapp.com/app-icons/1/abc.png".into()),
+            paused: false,
+            started: 1,
+            accent: [0xec, 0x48, 0x99],
+        };
+        let v: serde_json::Value = serde_json::from_str(&activity_message(Some(&p), 1, 1)).unwrap();
+        let assets = &v["args"]["activity"]["assets"];
+        assert_eq!(
+            assets["large_image"],
+            "https://cdn.discordapp.com/app-icons/1/abc.png"
+        );
+        assert_eq!(assets["large_text"], "Counter-Strike 2");
+        assert!(assets["small_image"]
+            .as_str()
+            .unwrap()
+            .ends_with("/pink.png"));
+        assert_eq!(assets["small_text"], "SimpleClip");
+    }
+
+    #[test]
+    fn an_unknown_game_shows_the_simpleclip_mark_alone() {
+        let p = Presence {
+            game: "Some Game".into(),
+            game_picture: None,
+            paused: false,
+            started: 1,
+            accent: [0xec, 0x48, 0x99],
+        };
+        let v: serde_json::Value = serde_json::from_str(&activity_message(Some(&p), 1, 1)).unwrap();
+        let assets = &v["args"]["activity"]["assets"];
+        assert!(assets["large_image"]
+            .as_str()
+            .unwrap()
+            .ends_with("/pink.png"));
+        assert!(assets["small_image"].is_null());
+    }
+
+    #[test]
+    fn every_picture_the_status_can_ask_for_is_there() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/discord");
+        let names = sc_core::logo::SHARED_ART.iter().map(|(n, _)| *n);
+        for name in names.chain(["paused"]) {
+            assert!(dir.join(format!("{name}.png")).is_file(), "{name}");
+        }
     }
 
     #[test]
@@ -335,6 +433,7 @@ mod tests {
     fn session(game: &str, started: u64, seen: Instant) -> Session {
         Session {
             game: game.into(),
+            game_picture: None,
             started,
             last_seen: seen,
         }
@@ -343,7 +442,7 @@ mod tests {
     #[test]
     fn a_session_starts_when_a_game_appears() {
         let now = Instant::now();
-        let s = next_session(None, Some("Valorant".into()), now, 100).unwrap();
+        let s = next_session(None, Some(("Valorant".into(), None)), now, 100).unwrap();
         assert_eq!((s.game.as_str(), s.started), ("Valorant", 100));
         assert!(next_session(None, None, now, 100).is_none());
     }
@@ -353,7 +452,7 @@ mod tests {
         let t0 = Instant::now();
         let s = next_session(
             Some(session("Valorant", 100, t0)),
-            Some("Valorant".into()),
+            Some(("Valorant".into(), None)),
             t0 + Duration::from_secs(60),
             160,
         )
@@ -380,7 +479,7 @@ mod tests {
         assert!(next_session(Some(session("Valorant", 100, t0)), None, away, 500).is_none());
         let other = next_session(
             Some(session("Valorant", 100, t0)),
-            Some("Minecraft".into()),
+            Some(("Minecraft".into(), None)),
             t0 + Duration::from_secs(5),
             105,
         )
@@ -388,7 +487,6 @@ mod tests {
         assert_eq!((other.game.as_str(), other.started), ("Minecraft", 105));
     }
 
-    /// Connects and says hello only; nothing shows on the profile.
     #[test]
     #[ignore = "talks to the running Discord app"]
     fn discord_accepts_the_app_id() {
@@ -398,16 +496,19 @@ mod tests {
         );
     }
 
-    /// Run with `cargo test -p scd -- --ignored discord` (SC_PRESENCE_TEST_SECS sets how long it stays up, 4 by default): shows the presence on the
-    /// real Discord profile for a few seconds, then clears it.
     #[test]
     #[ignore = "talks to the running Discord app"]
     fn discord_accepts_the_presence() {
         let mut conn = Conn::open().expect("Discord is running and accepted the app id");
         let p = Presence {
-            game: "Test game".into(),
+            game: "Counter-Strike 2".into(),
+            game_picture: Some(
+                "https://cdn.discordapp.com/app-icons/1158877933042143272/558f5a26ecb3b17c3dea3d15c1df537a.png"
+                    .into(),
+            ),
             paused: false,
             started: unix_now(),
+            accent: [0xec, 0x48, 0x99],
         };
         let reply = conn.set(Some(&p)).expect("presence sent");
         assert!(!reply.contains("\"ERROR\""), "Discord said: {reply}");
@@ -418,5 +519,20 @@ mod tests {
             .unwrap_or(4);
         std::thread::sleep(Duration::from_secs(secs));
         conn.set(None).expect("presence cleared");
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::summarize;
+
+    #[test]
+    fn a_reply_is_reduced_to_what_it_is_without_the_account() {
+        let reply =
+            r#"{"cmd":"DISPATCH","data":{"user":{"id":"1","username":"someone"}},"evt":"READY"}"#;
+        let text = summarize(reply);
+        assert_eq!(text, "cmd=DISPATCH evt=READY");
+        assert!(!text.contains("someone"));
+        assert_eq!(summarize("nope"), "unreadable");
     }
 }

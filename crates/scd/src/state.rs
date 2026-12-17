@@ -3,18 +3,17 @@ use sc_core::config::Config;
 use sc_core::encode::EncoderKind;
 use sc_core::ipc::StatusReport;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 type PipelineSlot = Option<crate::pipeline::Pipeline>;
 
-/// Shared daemon state. Config lives behind an RwLock so the hot-reload watcher
-/// can swap it without disturbing readers; the capture pipeline lives behind a
-/// Mutex so `sc save` and `sc status` can reach it from IPC threads.
 #[derive(Clone)]
 pub struct Daemon {
     pub config: Arc<RwLock<Config>>,
     status: Arc<Mutex<Status>>,
     pipeline: Arc<Mutex<PipelineSlot>>,
+    waiting: Arc<AtomicBool>,
 }
 
 struct Status {
@@ -24,7 +23,10 @@ struct Status {
 
 impl Daemon {
     pub fn new(config: Config) -> Self {
+        // Resting from the start, until a game is seen.
+        let waiting = Arc::new(AtomicBool::new(config.general.games_only));
         Self {
+            waiting,
             config: Arc::new(RwLock::new(config)),
             status: Arc::new(Mutex::new(Status {
                 state: CaptureState::Stopped,
@@ -39,9 +41,6 @@ impl Daemon {
         *self.config.write().unwrap() = config;
     }
 
-    /// Swap in a reloaded config. Settings the live pipeline was built from
-    /// (capture, audio, buffer, encode) need a pipeline restart to take effect;
-    /// everything else (hotkeys, naming, notifications) is read on use.
     pub fn apply_config(&self, new: Config) {
         let needs_restart = {
             let old = self.config.read().unwrap();
@@ -55,6 +54,7 @@ impl Daemon {
         // The volume sliders reach a running recorder directly, no restart.
         if let Some(p) = self.pipeline.lock().unwrap().as_ref() {
             p.set_volumes(new.audio.desktop_volume, new.audio.mic_volume);
+            p.set_sync_offset_ms(new.audio.sync_offset_ms);
         }
         self.set_config(new);
         if needs_restart && self.pipeline.lock().unwrap().is_some() {
@@ -75,6 +75,7 @@ impl Daemon {
         let cfg = self.config.read().unwrap().clone();
         match crate::pipeline::Pipeline::start(&cfg) {
             Ok(p) => {
+                p.set_idle(self.waiting());
                 *self.pipeline.lock().unwrap() = Some(p);
                 self.set_state(CaptureState::Active);
                 tracing::info!("capture pipeline started");
@@ -88,14 +89,15 @@ impl Daemon {
         }
     }
 
-    /// Tear the pipeline down (drops capture + encoders and frees the buffer).
     pub fn stop_capture(&self) {
         *self.pipeline.lock().unwrap() = None;
         self.set_state(CaptureState::Stopped);
     }
 
-    /// Write the last N seconds from the ring buffer to a file.
     pub fn save_clip(&self, last_secs: Option<u32>) -> Result<(PathBuf, f64), String> {
+        if self.capture_state() == CaptureState::Paused {
+            return Err("buffering is paused".into());
+        }
         let guard = self.pipeline.lock().unwrap();
         let p = guard.as_ref().ok_or("capture is not running")?;
         let cfg = self.config.read().unwrap();
@@ -103,7 +105,15 @@ impl Daemon {
         let app = crate::naming::foreground_app();
         let path = crate::naming::clip_path(&cfg, app.as_deref());
         let started = std::time::Instant::now();
-        let dur = p.save(secs, &path).map_err(|e| format!("{e:#}"))?;
+        let ended = std::time::SystemTime::now();
+        let dur = p.save(secs, &path).map_err(|e| {
+            if self.waiting() {
+                "nothing is recorded yet: SimpleClip is waiting for a game".to_string()
+            } else {
+                format!("{e:#}")
+            }
+        })?;
+        note_save(&path, ended, dur);
         crate::notify::clip_saved(
             &crate::notify::SavedClip {
                 path: &path,
@@ -120,7 +130,6 @@ impl Daemon {
         Ok((path, dur))
     }
 
-    /// Save the current frame as a PNG next to the clips.
     pub fn screenshot(&self) -> Result<PathBuf, String> {
         let guard = self.pipeline.lock().unwrap();
         let p = guard.as_ref().ok_or("capture is not running")?;
@@ -132,8 +141,13 @@ impl Daemon {
         Ok(path)
     }
 
-    /// Pause or resume feeding the replay buffer. Capture itself keeps running so
-    /// resuming is instant.
+    /// Used by the Rainbow Six Siege kill feed reader, which has no Linux
+    /// version (the game does not run on Linux).
+    pub fn grab_region(&self, region: [f32; 4]) -> Result<(u32, u32, Vec<u8>, Vec<u8>), String> {
+        let _ = region;
+        Err("grabbing part of the screen isn't supported on Linux".into())
+    }
+
     pub fn set_paused(&self, paused: bool) {
         // Take the pipeline lock and release it before touching `status`:
         // status_report locks them in the opposite order.
@@ -150,6 +164,27 @@ impl Daemon {
             } else {
                 CaptureState::Active
             });
+            if paused {
+                crate::notify::buffering_paused(&self.config.read().unwrap());
+            }
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    pub fn set_waiting(&self, waiting: bool, game: Option<&str>) {
+        if self.waiting.swap(waiting, Ordering::Relaxed) == waiting {
+            return;
+        }
+        match game {
+            Some(game) => tracing::info!(game, "a game is open; recording"),
+            None if waiting => tracing::info!("no game is open; resting"),
+            None => tracing::info!("recording all the time again"),
+        }
+        if let Some(p) = self.pipeline.lock().unwrap().as_ref() {
+            p.set_idle(waiting);
         }
     }
 
@@ -172,6 +207,7 @@ impl Daemon {
             encoder,
             drift_ms: 0.0,
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+            waiting: self.waiting(),
         }
     }
 
@@ -190,6 +226,8 @@ impl Daemon {
                 height: p.height,
                 refresh_mhz: 0,
                 primary: true,
+                x: 0,
+                y: 0,
             };
             return (p.buffer_fill(), Some(p.encoder), Some(mon));
         }
@@ -202,5 +240,23 @@ impl Daemon {
 
     pub fn set_recording(&self, recording: bool) {
         self.status.lock().unwrap().recording = recording;
+    }
+}
+
+fn note_save(path: &std::path::Path, ended: std::time::SystemTime, secs: f64) {
+    let Some(root) = sc_core::store::root() else {
+        return;
+    };
+    let end_ms = ended
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let saved = sc_core::store::Saved {
+        path: path.to_path_buf(),
+        start_ms: end_ms.saturating_sub((secs.max(0.0) * 1000.0) as u64),
+        end_ms,
+    };
+    if let Err(e) = sc_core::store::note_save(&root, saved) {
+        tracing::warn!(error = %e, "could not note the save for add-ons");
     }
 }

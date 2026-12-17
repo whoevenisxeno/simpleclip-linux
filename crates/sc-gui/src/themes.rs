@@ -1,11 +1,6 @@
-//! The built-in colour themes, and applying one. The default, "SimpleClip", is the
-//! original look and follows the desktop's light and dark; the others are fixed palettes.
-//! An accent colour can be laid over any theme.
-
 use crate::theme::{self, Palette, DARK, LIGHT};
 use egui::{Color32, Id};
 
-/// One selectable theme. `pal` is `None` for the default, which follows the system.
 pub struct ThemeDef {
     pub id: &'static str,
     pub name: &'static str,
@@ -16,7 +11,6 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// A dark palette from its surfaces, text shades and accent.
 #[allow(clippy::too_many_arguments)]
 const fn dark(
     bg: Color32,
@@ -46,7 +40,6 @@ const fn dark(
     }
 }
 
-/// A light palette from its surfaces, text shades and accent.
 #[allow(clippy::too_many_arguments)]
 const fn light(
     bg: Color32,
@@ -80,6 +73,11 @@ pub const THEMES: &[ThemeDef] = &[
     ThemeDef {
         id: "system",
         name: "SimpleClip",
+        pal: Some(DARK),
+    },
+    ThemeDef {
+        id: "auto",
+        name: "Auto",
         pal: None,
     },
     ThemeDef {
@@ -224,9 +222,8 @@ pub const THEMES: &[ThemeDef] = &[
     },
 ];
 
-/// Accent colours offered on top of any theme: `#rrggbb` and a name.
 pub const ACCENTS: &[(&str, &str)] = &[
-    ("#0a84ff", "Blue"),
+    ("#1f6bff", "Blue"),
     ("#8b5cf6", "Purple"),
     ("#e84576", "Pink"),
     ("#ff453a", "Red"),
@@ -243,18 +240,15 @@ fn accent_id() -> Id {
     Id::new("sc-theme-accent")
 }
 
-/// The accent laid over the system theme, if one is chosen.
 pub fn system_accent(ctx: &egui::Context) -> Option<Color32> {
     ctx.data(|d| d.get_temp::<Color32>(accent_id()))
 }
 
-/// The palette of the fixed theme in use, or `None` when following the system.
 pub fn fixed_palette(ctx: &egui::Context) -> Option<Palette> {
     ctx.data(|d| d.get_temp::<Option<Palette>>(palette_id()))
         .flatten()
 }
 
-/// `#rrggbb` as a colour.
 pub fn parse_hex(hex: &str) -> Option<Color32> {
     let h = hex.trim().trim_start_matches('#');
     if h.len() != 6 {
@@ -354,7 +348,6 @@ pub fn set_theme(ctx: &egui::Context, id: &str, accent: Option<&str>) {
     let accent = accent.and_then(parse_hex);
     match def.pal {
         None => {
-            // The original look: the desktop decides light or dark.
             let (mut d, mut l) = (DARK, LIGHT);
             if let Some(a) = accent {
                 d.accent = a;
@@ -410,8 +403,8 @@ mod tests {
     #[test]
     fn hex_colours_parse() {
         assert_eq!(
-            parse_hex("#0a84ff"),
-            Some(Color32::from_rgb(0x0a, 0x84, 0xff))
+            parse_hex("#1f6bff"),
+            Some(Color32::from_rgb(0x1f, 0x6b, 0xff))
         );
         assert_eq!(parse_hex("nope"), None);
         for (hex, _) in ACCENTS {
@@ -420,8 +413,38 @@ mod tests {
     }
 
     #[test]
+    fn the_popup_palette_matches_every_theme() {
+        let same = |p: &Palette, l: sc_core::look::Look| {
+            let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+            assert_eq!(rgb(p.card), l.card);
+            assert_eq!(rgb(p.line), l.line);
+            assert_eq!(rgb(p.text), l.text);
+            assert_eq!(rgb(p.text_2), l.text_2);
+            assert_eq!(rgb(p.text_3), l.text_3);
+            assert_eq!(rgb(p.accent), l.accent);
+            assert_eq!(rgb(p.green), l.green);
+            assert_eq!(rgb(p.red), l.red);
+            assert_eq!(p.dark, l.dark);
+        };
+        // On the black theme the save card is pure black, like the sidebar, with
+        // the stronger of the two edge colours.
+        let card = Palette {
+            card: DARK.sidebar,
+            line: Color32::from_rgb(0x34, 0x34, 0x3b),
+            ..DARK
+        };
+        same(&card, sc_core::look::look("system", None, false));
+        same(&card, sc_core::look::look("auto", None, true));
+        same(&LIGHT, sc_core::look::look("auto", None, false));
+        for t in THEMES.iter().filter(|t| t.id != "system") {
+            if let Some(p) = t.pal {
+                same(&p, sc_core::look::look(t.id, None, true));
+            }
+        }
+    }
+
+    #[test]
     fn text_stays_readable_on_every_theme() {
-        // A simple contrast check of body text against the page background.
         fn lum(c: Color32) -> f32 {
             let f = |v: u8| {
                 let v = v as f32 / 255.0;

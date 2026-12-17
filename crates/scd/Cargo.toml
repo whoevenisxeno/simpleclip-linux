@@ -28,7 +28,7 @@ directories.workspace = true
 png = "0.18.1"
 libc = "0.2"
 pollster = "1"
-ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "async-io"] }
+ashpd = { version = "0.13", default-features = false, features = ["global_shortcuts", "settings", "async-io"] }
 async-io = "2"
 futures-util = "0.3"
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }

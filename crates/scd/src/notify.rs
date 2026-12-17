@@ -5,14 +5,12 @@ use std::path::Path;
 /// Everything worth telling the user about a freshly saved clip.
 pub struct SavedClip<'a> {
     pub path: &'a Path,
-    /// Length of the clip in seconds.
     pub secs: f64,
     pub app: Option<&'a str>,
     pub encoder: EncoderKind,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// How long snapshotting and muxing took.
     pub took: std::time::Duration,
 }
 
@@ -74,6 +72,22 @@ pub fn clip_saved(c: &SavedClip, cfg: &Config) {
     if cfg.general.save_sound {
         crate::lin::play_save_sound(&cfg.general);
     }
+}
+
+/// Shown on pausing, and again for a clip asked for while paused.
+pub fn buffering_paused(cfg: &Config) {
+    crate::popup::configure(&cfg.general);
+    let minimal = cfg.general.popup_style == sc_core::config::PopupStyle::Minimal;
+    crate::popup::show(crate::popup::Popup {
+        kind: crate::popup::Kind::Paused,
+        compact: minimal,
+        title: "Buffering paused".into(),
+        lines: if minimal {
+            Vec::new()
+        } else {
+            vec!["No clips until you resume.".into()]
+        },
+    });
 }
 
 /// Notification for a saved screenshot.

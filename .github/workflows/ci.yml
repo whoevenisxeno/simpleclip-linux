@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Nothing here needs to change the repository.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
@@ -18,18 +22,24 @@ jobs:
       - name: Install toolchain and libraries
         run: |
           pacman -Syu --noconfirm --needed base-devel git rust clang pkgconf ffmpeg libpipewire alsa-lib libva libxkbcommon wayland libglvnd
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
+      # One at a time, so the last name printed is the test that went wrong.
+      - name: Find the failing window test
+        if: failure()
+        run: cargo test -p sc-gui -- --test-threads=1
+      - name: Build release
+        run: cargo build --release --workspace
 
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses advisories bans sources

@@ -42,6 +42,18 @@ fn parse(v: &str) -> Vec<u64> {
         .collect()
 }
 
+/// A release's version, only if it is one: digits and dots, with or without a
+/// leading v. It goes into file paths and the update script.
+fn version_of(tag: &str) -> Result<String, String> {
+    let v = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+    let good = !v.is_empty()
+        && v.len() <= 24
+        && v.split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    good.then(|| v.to_string())
+        .ok_or_else(|| "the release has a version that makes no sense".to_string())
+}
+
 /// Is `remote` a higher version than `local`?
 pub fn is_newer(remote: &str, local: &str) -> bool {
     let (mut r, mut l) = (parse(remote), parse(local));
@@ -100,7 +112,7 @@ pub fn parse_release(json: &[u8], current: &str) -> Result<Option<Release>, Stri
         return Err("an update file is not hosted where SimpleClip expects".to_string());
     }
     Ok(Some(Release {
-        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        version: version_of(tag)?,
         notes: v["body"].as_str().unwrap_or("").to_string(),
         package: Asset {
             url: url.to_string(),
@@ -121,6 +133,15 @@ pub fn fetch_latest(current: &str) -> Result<Option<Release>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_real_version_numbers_are_taken() {
+        assert_eq!(version_of("v7.8.0").unwrap(), "7.8.0");
+        assert_eq!(version_of("10").unwrap(), "10");
+        for bad in ["99.0.0 & calc", "v99.0.0\r\ncalc", "9..0", "../../x", "9.0.0-beta", "", "v"] {
+            assert!(version_of(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn versions_compare_numerically() {
