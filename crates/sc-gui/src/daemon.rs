@@ -26,7 +26,7 @@ pub fn request(req: Request) -> Result<Response> {
 }
 
 /// Launch the daemon that ships next to this executable (falling back to `scd`
-/// on PATH). Detached, with no console window, so closing the GUI leaves the
+/// on PATH). Detached, so closing the GUI leaves the
 /// replay buffer running. Returns whether a process was started.
 pub fn spawn_daemon() -> bool {
     let sibling = std::env::current_exe()
@@ -37,12 +37,16 @@ pub fn spawn_daemon() -> bool {
         })
         .filter(|p| p.exists());
     let mut cmd = std::process::Command::new(sibling.unwrap_or_else(|| "scd".into()));
-    #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+        use std::os::unix::process::CommandExt;
+        // Its own session, so closing the app (or its terminal) leaves it running.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        cmd.stdin(std::process::Stdio::null());
     }
     cmd.spawn().is_ok()
 }

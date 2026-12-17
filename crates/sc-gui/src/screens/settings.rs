@@ -52,35 +52,18 @@ fn choice(ui: &mut Ui, value: &mut u32, options: &[(u32, &str)], suffix: &str) {
 
 fn recording(app: &mut ScApp, ui: &mut Ui) {
     section(ui, Some("Recording"), |s| {
-        if cfg!(windows) {
-            s.row("Display", Some("Which screen to record"), |ui| {
-                let current = app.cfg.capture.monitor_id.clone();
-                let label = app
-                    .devices
-                    .monitors
-                    .iter()
-                    .find(|m| m.id == current)
-                    .map(monitor_label)
-                    .unwrap_or_else(|| "Main display".to_string());
-                egui::ComboBox::from_id_salt("monitor")
-                    .selected_text(label)
-                    .width(230.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut app.cfg.capture.monitor_id,
-                            String::new(),
-                            "Main display",
-                        );
-                        for m in &app.devices.monitors {
-                            ui.selectable_value(
-                                &mut app.cfg.capture.monitor_id,
-                                m.id.clone(),
-                                monitor_label(m),
-                            );
-                        }
+        s.row(
+            "Screen",
+            Some("Which screen or window to record (asked once, then remembered)"),
+            |ui| {
+                if widgets::quiet_button(ui, None, "Choose\u{2026}").clicked() {
+                    // The desktop's own share dialog opens; the choice is kept.
+                    std::thread::spawn(|| {
+                        let _ = crate::daemon::request(sc_core::ipc::Request::ChooseScreen);
                     });
-            });
-        }
+                }
+            },
+        );
         s.row(
             "Replay length",
             Some("How much is kept ready to save"),
@@ -132,20 +115,12 @@ fn recording(app: &mut ScApp, ui: &mut Ui) {
     });
 }
 
-fn monitor_label(m: &sc_core::capture::MonitorInfo) -> String {
-    let main = if m.primary { " \u{00B7} main" } else { "" };
-    format!("{}  ({}\u{00D7}{}{main})", m.name, m.width, m.height)
-}
-
 fn audio(app: &mut ScApp, ui: &mut Ui) {
     section(ui, Some("Audio"), |s| {
         s.row("System sound", Some("Game and app audio"), |ui| {
             widgets::toggle(ui, &mut app.cfg.audio.desktop_enabled);
         });
-        if cfg!(windows)
-            && app.cfg.audio.desktop_enabled
-            && app.devices.audio.iter().any(|d| d.is_monitor)
-        {
+        if app.cfg.audio.desktop_enabled && app.devices.audio.iter().any(|d| d.is_monitor) {
             s.row("Output device", None, |ui| {
                 device_combo(
                     ui,
@@ -173,7 +148,7 @@ fn audio(app: &mut ScApp, ui: &mut Ui) {
                 |ui| volume_slider(ui, &mut app.cfg.audio.mic_volume),
             );
         }
-        if cfg!(windows) && app.cfg.audio.mic_enabled {
+        if app.cfg.audio.mic_enabled {
             s.row("Input device", None, |ui| {
                 let mut id = app.cfg.audio.mic_device.clone().unwrap_or_default();
                 device_combo(ui, "mic", &mut id, &app.devices.audio, false);
@@ -197,15 +172,6 @@ fn audio(app: &mut ScApp, ui: &mut Ui) {
             );
         }
     });
-    if cfg!(windows) && app.cfg.audio.mic_enabled {
-        let p = pal_ui(ui);
-        ui.label(
-            RichText::new("If the microphone records silence, allow desktop apps in Windows Settings \u{203A} Privacy \u{203A} Microphone.")
-                .size(12.0)
-                .color(p.text_2),
-        );
-        ui.add_space(6.0);
-    }
 }
 
 /// A 0 to 200% loudness slider with its value beside it; double-click to go back to 100%.
@@ -312,15 +278,13 @@ fn quality(app: &mut ScApp, ui: &mut Ui) {
                 );
             },
         );
-        if cfg!(windows) {
-            s.row(
-                "Lower CPU use",
-                Some("Let the GPU convert colours before encoding"),
-                |ui| {
-                    widgets::toggle(ui, &mut app.cfg.encode.gpu_convert);
-                },
-            );
-        }
+        s.row(
+            "Lower CPU use",
+            Some("Let an NVIDIA GPU convert colours before encoding"),
+            |ui| {
+                widgets::toggle(ui, &mut app.cfg.encode.gpu_convert);
+            },
+        );
     });
 }
 
@@ -402,17 +366,14 @@ fn shortcuts(app: &mut ScApp, ui: &mut Ui) {
         s.row("Take screenshot", None, |ui| {
             widgets::hotkey_field(ui, &mut app.cfg.hotkeys.screenshot, "hk-shot");
         });
-        if cfg!(windows) {
-            s.row("Open SimpleClip", Some("Brings this window up"), |ui| {
-                // Right-to-left row: this sits at the far right, the keys to its left.
-                if !app.cfg.hotkeys.open.is_empty()
-                    && widgets::quiet_button(ui, None, "Off").clicked()
-                {
-                    app.cfg.hotkeys.open.clear();
-                }
-                widgets::hotkey_field(ui, &mut app.cfg.hotkeys.open, "hk-open");
-            });
-        }
+        s.row("Open SimpleClip", Some("Brings this window up"), |ui| {
+            // Right-to-left row: this sits at the far right, the keys to its left.
+            if !app.cfg.hotkeys.open.is_empty() && widgets::quiet_button(ui, None, "Off").clicked()
+            {
+                app.cfg.hotkeys.open.clear();
+            }
+            widgets::hotkey_field(ui, &mut app.cfg.hotkeys.open, "hk-open");
+        });
     });
 }
 
@@ -425,7 +386,7 @@ fn general(app: &mut ScApp, ui: &mut Ui) {
                 widgets::toggle(ui, &mut app.cfg.general.share_prompt);
             },
         );
-        if cfg!(windows) {
+        {
             s.row(
                 "Discord status",
                 Some("Shows only the game you’re playing, and for how long"),
@@ -514,25 +475,20 @@ fn notifications(app: &mut ScApp, ui: &mut Ui) {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "Built-in camera shutter".to_string());
             s.row("Sound", Some(&name), |ui| {
-                #[cfg(windows)]
+                if app.cfg.general.save_sound_file.is_some()
+                    && widgets::quiet_button(ui, None, "Use default").clicked()
                 {
-                    if app.cfg.general.save_sound_file.is_some()
-                        && widgets::quiet_button(ui, None, "Use default").clicked()
+                    app.cfg.general.save_sound_file = None;
+                }
+                if widgets::quiet_button(ui, None, "Choose file\u{2026}").clicked() {
+                    if let Some(f) = rfd::FileDialog::new()
+                        .set_title("Choose a sound for saved clips")
+                        .add_filter("WAV audio", &["wav"])
+                        .pick_file()
                     {
-                        app.cfg.general.save_sound_file = None;
-                    }
-                    if widgets::quiet_button(ui, None, "Choose file\u{2026}").clicked() {
-                        if let Some(f) = rfd::FileDialog::new()
-                            .set_title("Choose a sound for saved clips")
-                            .add_filter("WAV audio", &["wav"])
-                            .pick_file()
-                        {
-                            app.cfg.general.save_sound_file = Some(f);
-                        }
+                        app.cfg.general.save_sound_file = Some(f);
                     }
                 }
-                #[cfg(not(windows))]
-                let _ = ui;
             });
         }
         s.row(
@@ -596,7 +552,6 @@ fn advanced(app: &mut ScApp, ui: &mut Ui) {
                         );
                     },
                 );
-                #[cfg(windows)]
                 {
                     s.row(
                         "Check for updates",
@@ -616,13 +571,11 @@ fn advanced(app: &mut ScApp, ui: &mut Ui) {
         });
 
     reset_section(app, ui);
-    #[cfg(windows)]
     uninstall_section(app, ui);
 }
 
 /// A button at the very bottom to remove SimpleClip. It opens a confirmation
 /// that offers to wipe your clips too (off by default) and asks for a GitHub star.
-#[cfg(windows)]
 fn uninstall_section(app: &mut ScApp, ui: &mut Ui) {
     let p = pal_ui(ui);
     ui.add_space(18.0);
@@ -688,10 +641,10 @@ fn uninstall_section(app: &mut ScApp, ui: &mut Ui) {
                             widgets::secondary(
                                 ui,
                                 if clips == 0 {
-                                    "No clips found. They would go to the Recycle Bin.".to_string()
+                                    "No clips found. They would go to the Trash.".to_string()
                                 } else {
                                     format!(
-                                        "Moves {clips} clips and screenshots to the Recycle Bin."
+                                        "Moves {clips} clips and screenshots to the Trash."
                                     )
                                 },
                             );
@@ -711,7 +664,7 @@ fn uninstall_section(app: &mut ScApp, ui: &mut Ui) {
                     );
                     ui.hyperlink_to(
                         "star the project",
-                        "https://github.com/whoevenisxeno/simpleclip-windows",
+                        "https://github.com/whoevenisxeno/simpleclip-linux",
                     );
                 });
                 ui.add_space(16.0);
@@ -737,7 +690,7 @@ fn uninstall_section(app: &mut ScApp, ui: &mut Ui) {
     if go {
         if wipe {
             for path in app.gallery.all_paths() {
-                // Recycle Bin only: nothing here is deleted for good.
+                // Trash only: nothing here is deleted for good.
                 let _ = trash::delete(&path);
             }
         }

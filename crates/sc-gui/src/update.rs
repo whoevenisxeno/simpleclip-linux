@@ -1,6 +1,6 @@
 //! Checks GitHub for a newer release, shows its changelog, and installs it on
-//! request. Network access goes through `curl.exe`, which ships with Windows 10
-//! and 11, so the app needs no HTTP library of its own.
+//! request. Network access goes through `curl`, so the app needs no HTTP library
+//! of its own.
 //!
 //! The changelog shown is the release's notes, so every release must carry its
 //! `CHANGELOG.md` entry as its notes.
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 /// The version this build is.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const PAGE: &str = "https://github.com/whoevenisxeno/simpleclip-windows/releases/latest";
+const PAGE: &str = "https://github.com/whoevenisxeno/simpleclip-linux/releases/latest";
 /// How often a running app looks again.
 const RECHECK: Duration = Duration::from_secs(6 * 3600);
 /// A copy this many major versions behind (4.x while 9.x is out) must update before it can be used.
@@ -133,68 +133,70 @@ impl Updater {
         });
     }
 
-    /// After this app has closed: stop the daemon, copy the new files over the old
-    /// ones (only the files that differ), then start the daemon and the app again.
-    /// No installer runs, so settings, shortcuts and the uninstaller stay as they are.
+    /// After this app has closed: stop the daemon, copy the new programs over the
+    /// old ones, then start the daemon and the app again. No installer runs, so
+    /// settings and shortcuts stay as they are.
     fn hand_over(staged: &std::path::Path, version: &str) {
-        use std::os::windows::process::CommandExt;
         let Some(dir) = install_dir() else { return };
         let logs = directories::ProjectDirs::from("", "", "SimpleClip")
             .map(|d| d.data_local_dir().join("logs"))
             .unwrap_or_default();
         let _ = std::fs::create_dir_all(&logs);
-        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6C1F2D7E-4A6B-4C55-9E2B-5D3B8A1F0C11}_is1";
-        // A small script file, run after this app has closed. The service is stopped
-        // directly (it keeps nothing on disk that a stop could lose). The "Apps and
-        // features" version is only updated for a real installed copy.
+        // A small script, run after this app has closed. Each program is copied
+        // beside its target and then renamed over it, so a running copy is never
+        // written to and a failed copy never leaves a half-written program.
         let script = format!(
-            "@echo off\r\n\
-             ping -n 2 127.0.0.1 >nul\r\n\
-             taskkill /f /im scd.exe >nul 2>&1\r\n\
-             ping -n 2 127.0.0.1 >nul\r\n\
-             robocopy \"{staged}\" \"{dir}\" /E /R:15 /W:1 /XF *.ps1 /NP /NDL > \"{log}\" 2>&1\r\n\
-             if exist \"{uninstaller}\" reg add \"{key}\" /v DisplayVersion /d {version} /f >nul 2>&1\r\n\
-             rmdir /s /q \"{stage_root}\"\r\n\
-             start \"\" \"{scd}\"\r\n\
-             start \"\" \"{gui}\"\r\n",
-            uninstaller = dir.join("unins000.exe").display(),
-            scd = dir.join("scd.exe").display(),
-            gui = dir.join("sc-gui.exe").display(),
+            "#!/bin/sh\n\
+             sleep 1\n\
+             \"{dir}/sc\" quit >/dev/null 2>&1\n\
+             sleep 1\n\
+             pkill -x scd >/dev/null 2>&1\n\
+             for f in scd sc sc-gui; do\n\
+               cp \"{staged}/$f\" \"{dir}/$f.new\" && chmod 755 \"{dir}/$f.new\" && mv -f \"{dir}/$f.new\" \"{dir}/$f\"\n\
+             done > \"{log}\" 2>&1\n\
+             echo \"updated to {version}\" >> \"{log}\"\n\
+             rm -rf \"{stage_root}\"\n\
+             setsid \"{dir}/scd\" >/dev/null 2>&1 < /dev/null &\n\
+             setsid \"{dir}/sc-gui\" >/dev/null 2>&1 < /dev/null &\n",
             dir = dir.display(),
             staged = staged.display(),
             log = logs.join("update.log").display(),
             stage_root = update_dir().display(),
         );
-        let script_path = std::env::temp_dir().join("SimpleClip-update.cmd");
+        let script_path = std::env::temp_dir().join("simpleclip-update.sh");
         if std::fs::write(&script_path, script).is_err() {
             return;
         }
-        let _ = std::process::Command::new("cmd")
-            .arg("/C")
-            .raw_arg(format!("\"{}\"", script_path.display()))
+        let _ = std::process::Command::new("setsid")
+            .arg("sh")
+            .arg(&script_path)
             // Test switches must not leak into the relaunched app (it would update again).
             .env_remove("SC_UPDATE_AUTO")
             .env_remove("SC_UPDATE_PRETEND_VERSION")
-            .creation_flags(0x0800_0000) // no console window (DETACHED_PROCESS would make cmd open one)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn();
     }
 
-    /// The uninstaller of this installed copy, if this is one (not for a portable folder).
+    /// The uninstall script of this installed copy, if there is one (an
+    /// install made by `install.sh` leaves it in `~/.local/share/simpleclip`).
     pub fn uninstall_exe() -> Option<PathBuf> {
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|p| p.join("unins000.exe")))
+        directories::ProjectDirs::from("", "", "SimpleClip")
+            .map(|d| d.data_dir().join("uninstall.sh"))
             .filter(|p| p.exists())
     }
 
-    /// Run the uninstaller after this app has closed (it can not replace files in use).
-    pub fn start_uninstall(exe: &std::path::Path) {
-        use std::os::windows::process::CommandExt;
-        let script = format!("ping -n 3 127.0.0.1 >nul & \"{}\" /SILENT", exe.display());
-        let _ = std::process::Command::new("cmd")
-            .arg("/C")
-            .raw_arg(script)
-            .creation_flags(0x0800_0000)
+    /// Run the uninstall script after this app has closed (it can not remove
+    /// programs that are in use).
+    pub fn start_uninstall(script: &std::path::Path) {
+        let _ = std::process::Command::new("setsid")
+            .arg("sh")
+            .arg("-c")
+            .arg(format!("sleep 1; sh \"{}\" --yes", script.display()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn();
     }
 
@@ -219,9 +221,11 @@ impl Updater {
             *s = State::Available(Release {
                 version: "4.2.0".into(),
                 notes: notes.into(),
-                app: None,
-                full: None,
-                dlls: None,
+                package: sc_core::update::Asset {
+                    url: String::new(),
+                    size: 0,
+                    sha256: None,
+                },
             });
         }
         self.open = true;
@@ -505,9 +509,11 @@ impl Updater {
         let r = Release {
             version: version.into(),
             notes: "## What changed\n\n### Added\n- A lot of things\n\n### Fixed\n- A lot of other things\n".into(),
-            app: None,
-            full: None,
-            dlls: None,
+            package: sc_core::update::Asset {
+                url: String::new(),
+                size: 0,
+                sha256: None,
+            },
         };
         self.progress.store(24 * 1024 * 1024, Ordering::Relaxed);
         self.package_size.store(58 * 1024 * 1024, Ordering::Relaxed);
@@ -520,46 +526,36 @@ impl Updater {
     }
 }
 
-/// SHA-256 of a file as lowercase hex, using Windows' own `certutil` so the app
-/// needs no hashing library.
+/// SHA-256 of a file as lowercase hex, using `sha256sum` so the app needs no
+/// hashing library.
 fn sha256_of(path: &std::path::Path) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("certutil")
-        .arg("-hashfile")
+    let out = std::process::Command::new("sha256sum")
         .arg(path)
-        .arg("SHA256")
-        .creation_flags(0x0800_0000)
         .output()
         .ok()?;
-    // Line 1 is a header, line 2 the hash (possibly with spaces), then a footer.
     String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .nth(1)
-        .map(|l| {
-            l.split_whitespace()
-                .collect::<String>()
-                .to_ascii_lowercase()
-        })
+        .split_whitespace()
+        .next()
+        .map(str::to_ascii_lowercase)
         .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Delete installers left in the temp folder by earlier updates.
+/// Delete packages and scripts left in the temp folder by earlier updates.
 pub fn clean_old_downloads() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name == "SimpleClip-update.cmd" {
-            let _ = std::fs::remove_file(e.path());
-        }
-        if name.starts_with("SimpleClip-") && name.ends_with("-Setup.exe") {
+        if name == "simpleclip-update.sh"
+            || (name.starts_with("simpleclip-") && name.ends_with("-update.tar.gz"))
+        {
             let _ = std::fs::remove_file(e.path());
         }
     }
 }
 
-/// The folder SimpleClip is running from (an installed copy, or a portable one).
+/// The folder SimpleClip is running from.
 fn install_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()?
@@ -571,35 +567,7 @@ fn install_dir() -> Option<PathBuf> {
 fn update_dir() -> PathBuf {
     directories::ProjectDirs::from("", "", "SimpleClip")
         .map(|d| d.data_local_dir().join("update"))
-        .unwrap_or_else(|| std::env::temp_dir().join("SimpleClip-update"))
-}
-
-/// Are the FFmpeg libraries in `dir` the same ones this release ships? Then the
-/// small app-only package is enough. The release lists each library's SHA-256.
-fn libraries_unchanged(r: &Release, dir: &std::path::Path) -> bool {
-    let Some(list) = &r.dlls else {
-        return true;
-    };
-    let Ok(text) = sc_core::update::curl(&[&list.url]) else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&text);
-    let mut seen = 0;
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        // A plain file name only, never a path.
-        if name.contains(['\\', '/', ':']) {
-            return false;
-        }
-        match sha256_of(&dir.join(name)) {
-            Some(have) if have.eq_ignore_ascii_case(hash) => seen += 1,
-            _ => return false,
-        }
-    }
-    seen > 0
+        .unwrap_or_else(|| std::env::temp_dir().join("simpleclip-update"))
 }
 
 /// Download an asset to `dest`, showing progress, and check its size and SHA-256.
@@ -609,10 +577,9 @@ fn download_file(
     progress: &AtomicU64,
     ctx: &egui::Context,
 ) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     let _ = std::fs::remove_file(dest);
     let result = (|| -> Result<(), String> {
-        let mut child = std::process::Command::new("curl.exe")
+        let mut child = std::process::Command::new("curl")
             .args([
                 "-fsSL",
                 "--retry",
@@ -630,7 +597,6 @@ fn download_file(
             ])
             .arg(dest)
             .arg(&asset.url)
-            .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| format!("couldn’t run curl: {e}"))?;
         loop {
@@ -671,17 +637,16 @@ fn download_file(
     result
 }
 
-/// Pick the right package, download and check it, and unpack it into a staging
-/// folder. Returns the folder holding the new files.
+/// Download and check the release package and unpack it into a staging folder.
+/// Returns the folder holding the new programs.
 fn prepare_update(
     r: &Release,
     progress: &AtomicU64,
     total: &AtomicU64,
     ctx: &egui::Context,
 ) -> Result<PathBuf, String> {
-    use std::os::windows::process::CommandExt;
     let dir = install_dir().ok_or("couldn’t find the SimpleClip folder")?;
-    // The new files are copied over the old ones, so the folder must be writable.
+    // The new programs are renamed over the old ones, so the folder must be writable.
     let probe = dir.join(".update-write-test");
     if std::fs::write(&probe, b"x").is_err() {
         return Err(
@@ -690,48 +655,35 @@ fn prepare_update(
         );
     }
     let _ = std::fs::remove_file(&probe);
+    total.store(r.package.size, Ordering::Relaxed);
 
-    // The small app-only package, unless the FFmpeg libraries changed too.
-    let asset = match (&r.app, &r.full) {
-        (Some(app), full) => {
-            if libraries_unchanged(r, &dir) {
-                app
-            } else {
-                full.as_ref()
-                    .ok_or("this update also needs new libraries, which were not published")?
-            }
-        }
-        (None, Some(full)) => full,
-        (None, None) => return Err("this release has no update package".to_string()),
-    };
-    total.store(asset.size, Ordering::Relaxed);
-
-    let zip = std::env::temp_dir().join(format!("SimpleClip-{}-update.zip", r.version));
-    download_file(asset, &zip, progress, ctx)?;
+    let tarball = std::env::temp_dir().join(format!("simpleclip-{}-update.tar.gz", r.version));
+    download_file(&r.package, &tarball, progress, ctx)?;
 
     let stage = update_dir().join(&r.version);
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).map_err(|e| format!("couldn’t prepare the update: {e}"))?;
-    // `tar` ships with Windows 10 and 11 and reads zip files.
     let unpacked = std::process::Command::new("tar")
-        .arg("-xf")
-        .arg(&zip)
+        .arg("-xzf")
+        .arg(&tarball)
         .arg("-C")
         .arg(&stage)
-        .creation_flags(0x0800_0000)
         .status();
-    let _ = std::fs::remove_file(&zip);
+    let _ = std::fs::remove_file(&tarball);
     if !unpacked.map(|s| s.success()).unwrap_or(false) {
         let _ = std::fs::remove_dir_all(&stage);
         return Err("couldn’t unpack the update".to_string());
     }
-    // The full package nests everything in a SimpleClip folder.
-    let root = if stage.join("sc-gui.exe").exists() {
+    // The package may nest everything in one folder.
+    let root = if stage.join("sc-gui").exists() {
         stage.clone()
     } else {
-        stage.join("SimpleClip")
+        std::fs::read_dir(&stage)
+            .ok()
+            .and_then(|mut d| d.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.is_dir())))
+            .unwrap_or_else(|| stage.clone())
     };
-    if ["scd.exe", "sc.exe", "sc-gui.exe"]
+    if ["scd", "sc", "sc-gui"]
         .iter()
         .any(|f| !root.join(f).exists())
     {

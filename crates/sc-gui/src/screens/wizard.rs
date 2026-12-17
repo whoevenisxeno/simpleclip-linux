@@ -145,33 +145,6 @@ fn recording(app: &mut ScApp, ui: &mut Ui) {
         "Sensible defaults are already chosen.",
     );
     widgets::section(ui, None, |s| {
-        if cfg!(windows) && app.devices.monitors.len() > 1 {
-            s.row("Display", None, |ui| {
-                let label = app
-                    .devices
-                    .monitors
-                    .iter()
-                    .find(|m| m.id == app.cfg.capture.monitor_id)
-                    .map(|m| m.name.clone())
-                    .unwrap_or_else(|| "Main display".to_string());
-                egui::ComboBox::from_id_salt("wiz-monitor")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut app.cfg.capture.monitor_id,
-                            String::new(),
-                            "Main display",
-                        );
-                        for m in &app.devices.monitors {
-                            ui.selectable_value(
-                                &mut app.cfg.capture.monitor_id,
-                                m.id.clone(),
-                                m.name.clone(),
-                            );
-                        }
-                    });
-            });
-        }
         s.row("Keep the last", Some("Length of each saved clip"), |ui| {
             let mut v = app.cfg.buffer.replay_duration_secs;
             let opts = [
@@ -237,7 +210,7 @@ fn ready(app: &mut ScApp, ui: &mut Ui) {
                 widgets::keycaps(ui, &app.cfg.hotkeys.save);
             });
         });
-        if cfg!(windows) {
+        {
             s.row(
                 "Open at login",
                 Some("Keeps the buffer ready after a restart"),

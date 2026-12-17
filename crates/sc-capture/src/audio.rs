@@ -6,19 +6,27 @@ use sc_core::time::Timestamp;
 use spa::pod::Pod;
 use std::time::Instant;
 
+/// Everything the mixer downstream assumes: 48 kHz interleaved stereo f32.
+const RATE: u32 = 48_000;
+const CHANNELS: u32 = 2;
+
 struct Cap {
+    role: AudioRole,
     tx: crossbeam_channel::Sender<AudioBuffer>,
     epoch: Instant,
     format: spa::param::audio::AudioInfoRaw,
 }
 
-/// Capture desktop audio (the default sink's monitor) as interleaved f32,
-/// timestamped on the shared capture clock so it stays aligned with video.
+/// Capture desktop audio (a sink's monitor) or the microphone as 48 kHz stereo
+/// f32, timestamped on the shared capture clock so it stays aligned with video.
+/// `device` is a PipeWire node name; empty means the default sink / source.
 /// Blocks in the PipeWire mainloop until stopped.
 pub fn run(
     tx: crossbeam_channel::Sender<AudioBuffer>,
     epoch: Instant,
     stop: pipewire::channel::Receiver<()>,
+    role: AudioRole,
+    device: &str,
 ) -> Result<()> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(pwerr)?;
@@ -31,12 +39,25 @@ pub fn run(
     let mut props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Capture",
-        *pw::keys::MEDIA_ROLE => "Music",
     };
-    props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true");
+    match role {
+        AudioRole::Desktop => {
+            props.insert(*pw::keys::MEDIA_ROLE, "Music");
+            props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true");
+        }
+        AudioRole::Microphone => props.insert(*pw::keys::MEDIA_ROLE, "Communication"),
+    }
+    if !device.is_empty() {
+        props.insert("target.object", device);
+    }
 
-    let stream = pw::stream::StreamBox::new(&core, "sc-audio", props).map_err(pwerr)?;
+    let name = match role {
+        AudioRole::Desktop => "sc-desktop-audio",
+        AudioRole::Microphone => "sc-microphone",
+    };
+    let stream = pw::stream::StreamBox::new(&core, name, props).map_err(pwerr)?;
     let data = Cap {
+        role,
         tx,
         epoch,
         format: Default::default(),
@@ -72,6 +93,7 @@ fn on_param(cap: &mut Cap, id: u32, param: Option<&Pod>) {
         return;
     }
     tracing::info!(
+        role = ?cap.role,
         rate = cap.format.rate(),
         channels = cap.format.channels(),
         "audio format negotiated"
@@ -95,14 +117,16 @@ fn on_process(stream: &pw::stream::Stream, cap: &mut Cap) {
     let start = offset.min(end);
     let valid = (end - start) / stride * stride;
     let samples: Vec<f32> = bytes[start..start + valid]
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     if samples.is_empty() {
         return;
     }
     let frame = AudioBuffer {
-        role: AudioRole::Desktop,
+        role: cap.role,
         sample_rate: cap.format.rate(),
         channels: cap.format.channels() as u16,
         timestamp: Timestamp::from_nanos(cap.epoch.elapsed().as_nanos() as i64),
@@ -114,6 +138,8 @@ fn on_process(stream: &pw::stream::Stream, cap: &mut Cap) {
 fn connect(stream: &pw::stream::StreamBox) -> Result<()> {
     let mut info = spa::param::audio::AudioInfoRaw::new();
     info.set_format(spa::param::audio::AudioFormat::F32LE);
+    info.set_rate(RATE);
+    info.set_channels(CHANNELS);
     let obj = spa::pod::Object {
         type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
         id: spa::param::ParamType::EnumFormat.as_raw(),

@@ -363,48 +363,98 @@ pub fn size_label(bytes: u64) -> String {
 // ------------------------------------------------------------ file actions --
 
 pub fn open_path(path: &Path) {
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    let _ = std::process::Command::new("xdg-open")
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
-/// Put the clip's file on the clipboard, like Copy in Explorer, so pasting into Discord
-/// (or any chat or folder) attaches it.
+/// Put the clip's file on the clipboard, like Copy in a file manager, so pasting
+/// into Discord (or any chat or folder) attaches it.
 pub fn copy_file(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let name = path.to_string_lossy().to_string();
-        let _clip = clipboard_win::Clipboard::new_attempts(10)
-            .map_err(|_| "the clipboard is busy, try again".to_string())?;
-        clipboard_win::raw::set_file_list_with(&[name], clipboard_win::options::DoClear)
-            .map_err(|e| format!("couldn’t copy the file: {e}"))
+    let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let uri = format!("file://{}", percent_encode(&abs.to_string_lossy()));
+    // The two formats file managers put on the clipboard: a URI list, and the
+    // GNOME/KDE "copied files" form that says it is a copy, not a cut.
+    let list = format!("{uri}\r\n").into_bytes();
+    let gnome = format!("copy\n{uri}").into_bytes();
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+        let sources = vec![
+            MimeSource {
+                source: Source::Bytes(list.into()),
+                mime_type: MimeType::Specific("text/uri-list".into()),
+            },
+            MimeSource {
+                source: Source::Bytes(gnome.into()),
+                mime_type: MimeType::Specific("x-special/gnome-copied-files".into()),
+            },
+        ];
+        return Options::new()
+            .copy_multi(sources)
+            .map_err(|e| format!("couldn’t copy the file: {e}"));
     }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        Err("copying files is only available on Windows".to_string())
-    }
+    // X11: xclip can only offer one format per call; the URI list is the one
+    // that pastes as a file nearly everywhere.
+    let mut child = std::process::Command::new("xclip")
+        .args(["-selection", "clipboard", "-t", "text/uri-list"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| "copying files needs wl-clipboard (Wayland) or xclip (X11)".to_string())?;
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .ok_or("couldn’t reach the clipboard")?
+        .write_all(&list)
+        .map_err(|e| format!("couldn’t copy the file: {e}"))
 }
 
-/// Open the folder with the file selected.
+/// A path as it goes in a `file://` URI: everything but the plain characters escaped.
+fn percent_encode(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Open the folder with the file selected, in file managers that can do that
+/// (through the standard FileManager1 service); otherwise just the folder.
 pub fn reveal(path: &Path) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
-            .spawn();
-    }
-    #[cfg(not(target_os = "windows"))]
-    if let Some(parent) = path.parent() {
-        open_path(parent);
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let uri = format!("file://{}", percent_encode(&abs.to_string_lossy()));
+    let shown = std::process::Command::new("dbus-send")
+        .args([
+            "--session",
+            "--print-reply",
+            "--dest=org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+        ])
+        .arg(format!("array:string:{uri}"))
+        .arg("string:")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !shown {
+        if let Some(parent) = path.parent() {
+            open_path(parent);
+        }
     }
 }
 
-/// Send to the Recycle Bin where there is one, so a mis-click isn't permanent.
+/// Send to the trash, so a mis-click isn't permanent.
 pub fn delete(path: &Path) -> bool {
-    #[cfg(windows)]
     if trash::delete(path).is_ok() {
         return true;
     }
@@ -1145,12 +1195,12 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
                     {
                         app.sheet.open_clip(clip.path.clone());
                     }
-                    if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Recycle Bin", true)
+                    if widgets::icon_button(ui, icon::DELETE, "Delete", "Move to Trash", true)
                         .clicked()
                     {
                         if delete(&clip.path) {
                             app.library.forget(&clip.path);
-                            app.toast("Moved to the Recycle Bin", ToastKind::Ok);
+                            app.toast("Moved to the Trash", ToastKind::Ok);
                         } else {
                             app.toast("Couldn’t delete that file", ToastKind::Error);
                         }
@@ -1261,19 +1311,12 @@ fn card(app: &mut ScApp, ui: &mut Ui, clip: &Clip, w: f32, by: GroupBy) {
 mod tests {
     use super::*;
 
-    /// Run with `cargo test -p sc-gui -- --ignored`: it replaces the clipboard contents.
-    #[cfg(windows)]
     #[test]
-    #[ignore = "uses the real clipboard"]
-    fn copied_file_lands_on_the_clipboard() {
-        let file = std::env::temp_dir().join("sc-clipboard-test.mp4");
-        std::fs::write(&file, b"x").unwrap();
-        copy_file(&file).expect("copy");
-        let _clip = clipboard_win::Clipboard::new_attempts(10).unwrap();
-        let mut got = Vec::new();
-        clipboard_win::raw::get_file_list_path(&mut got).expect("read back");
-        assert_eq!(got, vec![file.clone()]);
-        let _ = std::fs::remove_file(file);
+    fn file_uris_escape_what_they_must() {
+        assert_eq!(
+            percent_encode("/home/me/a b/c#1.mp4"),
+            "/home/me/a%20b/c%231.mp4"
+        );
     }
 
     fn g(p: &str) -> String {

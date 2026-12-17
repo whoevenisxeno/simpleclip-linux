@@ -416,7 +416,7 @@ fn pretty_key(k: &str) -> String {
         "CTRL" | "CONTROL" => "Ctrl".into(),
         "ALT" => "Alt".into(),
         "SHIFT" => "Shift".into(),
-        "SUPER" | "WIN" | "META" => "Win".into(),
+        "SUPER" | "WIN" | "META" => "Super".into(),
         "PAGEUP" => "Page up".into(),
         "PAGEDOWN" => "Page down".into(),
         "CAPSLOCK" => "Caps lock".into(),
@@ -431,7 +431,6 @@ fn pretty_key(k: &str) -> String {
         "NUMDIVIDE" => "Num /".into(),
         "NUMDECIMAL" => "Num .".into(),
         n if n.len() == 4 && n.starts_with("NUM") => format!("Num {}", &n[3..]),
-        n if n.starts_with("VK_") => format!("Key {}", &n[3..]),
         other => {
             let mut c = other.chars();
             match c.next() {
@@ -457,35 +456,34 @@ pub fn hotkey_field(ui: &mut Ui, value: &mut String, id: &str) -> bool {
             ui.data_mut(|d| d.insert_temp(rec_id, false));
         }
         ui.label(RichText::new("Press the new shortcut…").color(p.orange));
-        // On Windows read the keyboard itself: window events lose the Alt key
-        // on combinations like Alt+F10, which Windows treats as a menu key.
-        #[cfg(windows)]
-        if ui.ctx().input(|i| i.focused) {
-            let armed_id = rec_id.with("armed");
-            let armed = ui.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false);
-            match keypoll::poll(armed) {
-                keypoll::Poll::Waiting => {}
-                keypoll::Poll::Armed => ui.data_mut(|d| d.insert_temp(armed_id, true)),
-                keypoll::Poll::Cancelled => ui.data_mut(|d| d.insert_temp(rec_id, false)),
-                keypoll::Poll::Combo(text) => {
-                    *value = text;
-                    changed = true;
-                    ui.data_mut(|d| d.insert_temp(rec_id, false));
-                }
+        // Arm once every key is let go, so the key that started the recording
+        // (Enter or Space on the Change button) is not taken as the shortcut.
+        let armed_id = rec_id.with("armed");
+        let armed = ui.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false);
+        if !armed {
+            let idle = ui.input(|i| i.keys_down.is_empty());
+            if idle {
+                ui.data_mut(|d| d.insert_temp(armed_id, true));
             }
-        }
-        #[cfg(not(windows))]
-        for ev in ui.input(|i| i.events.clone()) {
-            let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = ev
-            else {
-                continue;
-            };
-            if key != egui::Key::Escape {
+        } else {
+            for ev in ui.input(|i| i.events.clone()) {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } = ev
+                else {
+                    continue;
+                };
+                let any_mod = modifiers.ctrl || modifiers.alt || modifiers.shift;
+                // On its own Esc cancels; with a modifier it is a key like any other.
+                if key == egui::Key::Escape && !any_mod {
+                    ui.data_mut(|d| d.insert_temp(rec_id, false));
+                    break;
+                }
+                let Some(name) = key_name(key) else { continue };
                 let mut parts = Vec::new();
                 if modifiers.ctrl {
                     parts.push("CTRL".to_string());
@@ -496,11 +494,12 @@ pub fn hotkey_field(ui: &mut Ui, value: &mut String, id: &str) -> bool {
                 if modifiers.shift {
                     parts.push("SHIFT".to_string());
                 }
-                parts.push(key.name().to_ascii_uppercase());
+                parts.push(name);
                 *value = parts.join("+");
                 changed = true;
+                ui.data_mut(|d| d.insert_temp(rec_id, false));
+                break;
             }
-            ui.data_mut(|d| d.insert_temp(rec_id, false));
         }
         ui.ctx().request_repaint();
     } else {
@@ -517,117 +516,18 @@ pub fn hotkey_field(ui: &mut Ui, value: &mut String, id: &str) -> bool {
     changed
 }
 
-/// Reads the physical keyboard for the shortcut recorder.
-#[cfg(windows)]
-mod keypoll {
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-
-    pub enum Poll {
-        /// Nothing pressed yet.
-        Waiting,
-        /// Every key has been let go since "Change" was clicked, so a key that
-        /// started the recording (Enter, Space) is not mistaken for the shortcut.
-        Armed,
-        Cancelled,
-        Combo(String),
-    }
-
-    const VK_ESCAPE: i32 = 0x1B;
-
-    fn modifier_names(down: &impl Fn(i32) -> bool) -> Vec<String> {
-        let mut parts = Vec::new();
-        if down(0x11) {
-            parts.push("CTRL".to_string());
-        }
-        if down(0x12) {
-            parts.push("ALT".to_string());
-        }
-        if down(0x10) {
-            parts.push("SHIFT".to_string());
-        }
-        if down(0x5B) || down(0x5C) {
-            parts.push("WIN".to_string());
-        }
-        parts
-    }
-
-    /// Build "CTRL+ALT+F10" from what is down, or `None` if no real key is.
-    /// Every key counts, including punctuation, arrows and keys with no name
-    /// (written `VK_xx`). Escape only counts with a modifier, because on its own
-    /// it cancels the recording.
-    pub fn combo(down: impl Fn(i32) -> bool) -> Option<String> {
-        let mut parts = modifier_names(&down);
-        let key = (0x08..=0xFEu32).find_map(|vk| {
-            let usable = down(vk as i32) && (vk != VK_ESCAPE as u32 || !parts.is_empty());
-            usable.then(|| sc_core::keys::name_from_vk(vk)).flatten()
-        })?;
-        parts.push(key);
-        Some(parts.join("+"))
-    }
-
-    pub fn poll(armed: bool) -> Poll {
-        let down = |vk: i32| unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 };
-        let combo = combo(down);
-        if !armed {
-            return if combo.is_none() && !down(VK_ESCAPE) {
-                Poll::Armed
-            } else {
-                Poll::Waiting
-            };
-        }
-        if down(VK_ESCAPE) && modifier_names(&down).is_empty() {
-            return Poll::Cancelled;
-        }
-        match combo {
-            Some(text) => Poll::Combo(text),
-            None => Poll::Waiting,
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::combo;
-
-        #[test]
-        fn alt_f10_keeps_the_alt() {
-            let held = [0x12, 0x79];
-            assert_eq!(combo(|vk| held.contains(&vk)).unwrap(), "ALT+F10");
-        }
-
-        #[test]
-        fn modifiers_come_in_a_fixed_order() {
-            let held = [0x10, 0x12, 0x11, 0x47];
-            assert_eq!(combo(|vk| held.contains(&vk)).unwrap(), "CTRL+ALT+SHIFT+G");
-            let win = [0x5B, 0x31];
-            assert_eq!(combo(|vk| win.contains(&vk)).unwrap(), "WIN+1");
-        }
-
-        #[test]
-        fn any_key_can_be_recorded() {
-            assert_eq!(combo(|vk| vk == 0xC0).unwrap(), "`");
-            assert_eq!(combo(|vk| vk == 0x25).unwrap(), "LEFT");
-            assert_eq!(
-                combo(|vk| [0x11, 0x6B].contains(&vk)).unwrap(),
-                "CTRL+NUMADD"
-            );
-            assert_eq!(combo(|vk| vk == 0xFA).unwrap(), "VK_FA");
-        }
-
-        #[test]
-        fn escape_is_a_key_only_with_a_modifier() {
-            assert!(combo(|vk| vk == 0x1B).is_none());
-            assert_eq!(
-                combo(|vk| [0x11, 0x1B].contains(&vk)).unwrap(),
-                "CTRL+ESCAPE"
-            );
-        }
-
-        #[test]
-        fn modifiers_alone_record_nothing() {
-            let held = [0x11, 0x12, 0x10];
-            assert!(combo(|vk| held.contains(&vk)).is_none());
-        }
-    }
+/// The shortcut name for a key the app saw pressed (`None` for keys that can't
+/// be a shortcut). Shifted symbols count as the key they sit on.
+fn key_name(key: egui::Key) -> Option<String> {
+    use egui::Key as K;
+    let name = match key {
+        K::Colon => ";",
+        K::Pipe => "\\",
+        K::Questionmark => "/",
+        K::Copy | K::Cut | K::Paste => return None,
+        other => return sc_core::keys::canonical_name(other.name()),
+    };
+    Some(name.to_string())
 }
 
 /// A tinted notice bar (success / warning / error).

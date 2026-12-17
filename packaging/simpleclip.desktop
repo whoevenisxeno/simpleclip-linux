@@ -2,9 +2,10 @@
 Type=Application
 Name=SimpleClip
 GenericName=Instant Replay
-Comment=Save the last N seconds of your screen
+Comment=Save the last seconds of your screen with one shortcut
 Exec=@BIN@/sc-gui
 Icon=simpleclip
 Terminal=false
-Categories=AudioVideo;Recorder;
-Keywords=clip;replay;record;capture;shadowplay;
+Categories=AudioVideo;Video;Recorder;
+Keywords=clip;replay;record;capture;shadowplay;instant replay;
+StartupWMClass=simpleclip

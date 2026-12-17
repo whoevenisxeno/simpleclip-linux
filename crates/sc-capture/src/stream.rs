@@ -1,26 +1,25 @@
+use crate::Slot;
 use crate::{Error, Result};
 use pipewire as pw;
 use pw::{properties::properties, spa};
-use sc_core::capture::{PixelFormat, VideoFrame};
-use sc_core::time::Timestamp;
 use spa::pod::Pod;
 use std::os::fd::OwnedFd;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
 
 struct Cap {
-    frames: crossbeam_channel::Sender<VideoFrame>,
-    dims: Option<crossbeam_channel::Sender<(u32, u32)>>,
-    epoch: Instant,
+    slot: Arc<Mutex<Slot>>,
+    ready: Option<crossbeam_channel::Sender<()>>,
     format: spa::param::video::VideoInfoRaw,
+    /// The compositor handed us RGB-ordered pixels; swap to BGRA when copying.
+    swap_rb: bool,
 }
 
 pub fn run(
     fd: OwnedFd,
     node_id: u32,
-    frames: crossbeam_channel::Sender<VideoFrame>,
-    dims: crossbeam_channel::Sender<(u32, u32)>,
+    slot: Arc<Mutex<Slot>>,
+    ready: crossbeam_channel::Sender<()>,
     stop: pipewire::channel::Receiver<()>,
-    epoch: Instant,
 ) -> Result<()> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(pwerr)?;
@@ -31,10 +30,10 @@ pub fn run(
     let _stop = stop.attach(mainloop.loop_(), move |_| quit.quit());
 
     let data = Cap {
-        frames,
-        dims: Some(dims),
-        epoch,
+        slot,
+        ready: Some(ready),
         format: Default::default(),
+        swap_rb: false,
     };
     let stream = pw::stream::StreamBox::new(
         &core,
@@ -78,8 +77,10 @@ fn on_param(cap: &mut Cap, id: u32, param: Option<&Pod>) {
         return;
     }
     let (w, h) = (cap.format.size().width, cap.format.size().height);
-    if let Some(tx) = cap.dims.take() {
-        let _ = tx.send((w, h));
+    use spa::param::video::VideoFormat as F;
+    cap.swap_rb = matches!(cap.format.format(), F::RGBx | F::RGBA);
+    if let Some(tx) = cap.ready.take() {
+        let _ = tx.send(());
     }
     tracing::info!(width = w, height = h, "capture format negotiated");
 }
@@ -100,16 +101,21 @@ fn on_process(stream: &pw::stream::Stream, cap: &mut Cap) {
     if bytes.len() < offset + size {
         return;
     }
-    let frame = VideoFrame {
-        width: cap.format.size().width,
-        height: cap.format.size().height,
-        stride,
-        format: PixelFormat::Bgra8,
-        timestamp: Timestamp::from_nanos(cap.epoch.elapsed().as_nanos() as i64),
-        data: bytes[offset..offset + size].to_vec().into(),
-    };
-    // Never block the PipeWire thread; drop the frame if the consumer is behind.
-    let _ = cap.frames.try_send(frame);
+    let (w, h) = (cap.format.size().width, cap.format.size().height);
+    let pixels = &bytes[offset..offset + size];
+    // Never block the PipeWire thread: take the lock, copy, leave.
+    let mut s = cap.slot.lock().unwrap();
+    s.data.clear();
+    s.data.extend_from_slice(pixels);
+    if cap.swap_rb {
+        for px in s.data.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+    }
+    s.width = w;
+    s.height = h;
+    s.stride = if stride == 0 { w * 4 } else { stride };
+    s.has_frame = true;
 }
 
 fn connect(stream: &pw::stream::StreamBox, node_id: u32) -> Result<()> {

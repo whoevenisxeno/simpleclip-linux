@@ -100,76 +100,66 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
-/// Font family for the icon glyphs (Segoe Fluent Icons / MDL2 on Windows).
+/// Font family for the icon glyphs (Phosphor).
 pub fn icons() -> FontFamily {
     FontFamily::Name("icons".into())
 }
 
-/// Icon glyphs from Segoe Fluent Icons / Segoe MDL2 Assets.
+/// Icon glyphs from the Phosphor icon font (MIT), the same set of pictures the
+/// Windows app draws from Segoe Fluent Icons.
 pub mod icon {
-    pub const HOME: &str = "\u{E80F}";
-    pub const CLIPS: &str = "\u{E714}";
-    pub const SETTINGS: &str = "\u{E713}";
-    pub const PLAY: &str = "\u{E768}";
-    pub const PAUSE: &str = "\u{E769}";
-    pub const CAMERA: &str = "\u{E722}";
-    pub const DELETE: &str = "\u{E74D}";
-    pub const FOLDER: &str = "\u{E8B7}";
-    pub const CUT: &str = "\u{E8C6}";
-    pub const SAVE: &str = "\u{E74E}";
-    pub const SEARCH: &str = "\u{E721}";
-    pub const REFRESH: &str = "\u{E72C}";
-    pub const BACK: &str = "\u{E72B}";
-    pub const TAG: &str = "\u{E8EC}";
-    pub const ADD: &str = "\u{E710}";
-    pub const MORE: &str = "\u{E712}";
-    pub const VOLUME: &str = "\u{E767}";
-    pub const MUTE: &str = "\u{E74F}";
-    pub const COPY: &str = "\u{E8C8}";
-    pub const SHARE: &str = "\u{E72D}";
+    use egui_phosphor::regular as p;
+    pub const HOME: &str = p::HOUSE;
+    pub const CLIPS: &str = p::FILM_STRIP;
+    pub const SETTINGS: &str = p::GEAR;
+    pub const PLAY: &str = p::PLAY;
+    pub const PAUSE: &str = p::PAUSE;
+    pub const CAMERA: &str = p::CAMERA;
+    pub const DELETE: &str = p::TRASH;
+    pub const FOLDER: &str = p::FOLDER;
+    pub const CUT: &str = p::SCISSORS;
+    pub const SAVE: &str = p::FLOPPY_DISK;
+    pub const SEARCH: &str = p::MAGNIFYING_GLASS;
+    pub const REFRESH: &str = p::ARROW_CLOCKWISE;
+    pub const BACK: &str = p::ARROW_LEFT;
+    pub const TAG: &str = p::TAG;
+    pub const ADD: &str = p::PLUS;
+    pub const MORE: &str = p::DOTS_THREE;
+    pub const VOLUME: &str = p::SPEAKER_HIGH;
+    pub const MUTE: &str = p::SPEAKER_X;
+    pub const COPY: &str = p::COPY;
+    pub const SHARE: &str = p::SHARE_NETWORK;
 }
 
-/// Load the system UI font, a semibold weight and the icon font. Anything that
-/// isn't installed is skipped and egui's built-in fonts are used instead.
+static UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+static UI_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
+
+/// Load the app's typeface (Inter, which the whole UI is laid out for), its
+/// semibold weight and the icon font.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let load = |file: &str| std::fs::read(format!("{dir}\\Fonts\\{file}")).ok();
+    fonts
+        .font_data
+        .insert("ui".into(), egui::FontData::from_static(UI_FONT));
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "ui".into());
+    fonts.font_data.insert(
+        "ui-semibold".into(),
+        egui::FontData::from_static(UI_SEMIBOLD),
+    );
+    let mut family = vec!["ui-semibold".to_string()];
+    family.extend(fonts.families[&FontFamily::Proportional].clone());
+    fonts.families.insert(semibold(), family);
 
-    if let Some(bytes) = load("segoeui.ttf") {
-        fonts
-            .font_data
-            .insert("ui".into(), egui::FontData::from_owned(bytes));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "ui".into());
-    }
-    let semi = load("seguisb.ttf").map(|b| ("ui-semibold", b));
-    if let Some((name, bytes)) = semi {
-        fonts
-            .font_data
-            .insert(name.into(), egui::FontData::from_owned(bytes));
-        let mut family = vec![name.to_string()];
-        family.extend(fonts.families[&FontFamily::Proportional].clone());
-        fonts.families.insert(semibold(), family);
-    } else {
-        let fallback = fonts.families[&FontFamily::Proportional].clone();
-        fonts.families.insert(semibold(), fallback);
-    }
-    let icon_bytes = load("SegoeIcons.ttf").or_else(|| load("segmdl2.ttf"));
-    let has_icons = icon_bytes.is_some();
-    if let Some(bytes) = icon_bytes {
-        fonts
-            .font_data
-            .insert("icons".into(), egui::FontData::from_owned(bytes));
-        fonts.families.insert(icons(), vec!["icons".into()]);
-    } else {
-        fonts.families.insert(icons(), vec![]);
-    }
+    fonts
+        .font_data
+        .insert("icons".into(), egui_phosphor::Variant::Regular.font_data());
+    fonts.families.insert(icons(), vec!["icons".into()]);
     ctx.set_fonts(fonts);
-    ctx.data_mut(|d| d.insert_persisted(egui::Id::new("has_icons"), has_icons));
+    ctx.data_mut(|d| d.insert_persisted(egui::Id::new("has_icons"), true));
 }
 
 /// Whether the icon font loaded (otherwise icon buttons show their label).

@@ -3,7 +3,6 @@
 //!   cargo run -p sc-ffmpeg --example encode_synthetic -- /tmp/out.mp4
 //! Then verify with: ffprobe /tmp/out.mp4
 
-#[cfg(target_os = "linux")]
 fn main() {
     let path = std::env::args()
         .nth(1)
@@ -26,7 +25,6 @@ fn main() {
 
 /// A scrolling luma gradient + shifting chroma so the encoder has real motion to
 /// compress and A/V/quality can be eyeballed.
-#[cfg(target_os = "linux")]
 fn moving_bars(w: usize, h: usize, frame: u32) -> Vec<u8> {
     let mut buf = vec![0u8; w * h + w * h / 2];
     for y in 0..h {
@@ -40,9 +38,4 @@ fn moving_bars(w: usize, h: usize, frame: u32) -> Vec<u8> {
         chunk[1] = (i as u32 * 2 + frame) as u8;
     }
     buf
-}
-
-#[cfg(not(target_os = "linux"))]
-fn main() {
-    eprintln!("encode_synthetic is Linux-only (VA-API)");
 }

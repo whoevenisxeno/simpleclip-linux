@@ -67,25 +67,20 @@ pub struct ScApp {
     /// The "share this clip?" prompt after a trim, when open.
     pub share: Option<crate::screens::share::ShareState>,
     /// Looks for newer releases and installs them.
-    #[cfg(windows)]
     pub updater: crate::update::Updater,
     shot: Option<Shot>,
 }
 
 #[derive(Default)]
 pub struct Devices {
-    pub monitors: Vec<sc_core::capture::MonitorInfo>,
     pub audio: Vec<sc_core::audio::AudioDevice>,
     pub loaded: bool,
 }
 
 impl Devices {
-    /// Ask the daemon for the current displays and audio devices.
+    /// Ask the daemon for the current audio devices.
     pub fn refresh(&mut self) {
         use sc_core::ipc::{Request, Response};
-        if let Ok(Response::Monitors { monitors: m }) = daemon::request(Request::ListMonitors) {
-            self.monitors = m;
-        }
         if let Ok(Response::AudioDevices { devices: a }) =
             daemon::request(Request::ListAudioDevices)
         {
@@ -135,7 +130,7 @@ impl ScApp {
                 cfg.general.theme = t;
             }
         }
-        // The chosen colour theme (the default follows Windows light and dark).
+        // The chosen colour theme (the default follows the desktop's light and dark).
         crate::themes::set_theme(
             &cc.egui_ctx,
             &cfg.general.theme,
@@ -144,7 +139,6 @@ impl ScApp {
         let applied_look = (cfg.general.theme.clone(), cfg.general.accent.clone());
         // After an update, say so once. (Not during the design-review run.)
         let mut updated_from = None;
-        #[cfg(windows)]
         if shot.is_none() {
             std::thread::spawn(crate::update::clean_old_downloads);
         }
@@ -184,7 +178,6 @@ impl ScApp {
             applied_look,
             presets: crate::presets::load(),
             share: None,
-            #[cfg(windows)]
             updater: Default::default(),
             shot,
         };
@@ -262,6 +255,7 @@ impl eframe::App for ScApp {
             crate::themes::set_theme(ctx, &look.0, look.1.as_deref());
             self.applied_look = look;
         }
+        crate::themes::apply_desktop_scheme(ctx);
         while let Ok(link) = self.link_rx.try_recv() {
             // The daemon came back (it restarted, or was updating): retry failed previews now.
             if matches!(self.link, Link::Disconnected) && matches!(link, Link::Connected(_)) {
@@ -318,7 +312,6 @@ impl eframe::App for ScApp {
                         });
                 });
         }
-        #[cfg(windows)]
         self.updater.show(
             ctx,
             self.cfg.general.update_check && self.shot.is_none(),
@@ -326,10 +319,7 @@ impl eframe::App for ScApp {
         );
         screens::sheet::show(self, ctx);
         screens::share::show(self, ctx);
-        #[cfg(windows)]
         let update_open = self.updater.open;
-        #[cfg(not(windows))]
-        let update_open = false;
         let star_busy = self.screen == Screen::Wizard || update_open;
         // The design-review run never touches the settings, so it only draws a forced card.
         if self.shot.is_none() || self.star.is_showing() {
@@ -685,15 +675,12 @@ impl ScApp {
                 }
                 "star" => self.star.force(),
                 "update-download" => {
-                    #[cfg(windows)]
                     self.updater.demo_download("4.9.0");
                 }
                 "update-forced" => {
-                    #[cfg(windows)]
                     self.updater.demo_download("9.0.0");
                 }
                 "update" => {
-                    #[cfg(windows)]
                     self.updater.demo();
                 }
                 "newfolder" => {

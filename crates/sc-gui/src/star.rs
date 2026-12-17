@@ -9,7 +9,7 @@ use crate::widgets;
 use egui::{Align2, Color32, FontId, RichText, Rounding, Stroke};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const REPO_URL: &str = "https://github.com/whoevenisxeno/simpleclip-windows";
+pub const REPO_URL: &str = "https://github.com/whoevenisxeno/simpleclip-linux";
 /// How long the window must have been open before the card may appear.
 const OPEN_FOR: Duration = Duration::from_secs(5 * 60);
 /// Wait before the first reminder, and between reminders, in seconds.
@@ -50,16 +50,11 @@ fn now_secs() -> u64 {
 
 /// Open a web page in the default browser.
 pub fn open_url(url: &str) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .creation_flags(0x0800_0000) // no console window
-            .spawn();
-    }
-    #[cfg(not(windows))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// Per-frame: decide whether the card is due, and draw it.

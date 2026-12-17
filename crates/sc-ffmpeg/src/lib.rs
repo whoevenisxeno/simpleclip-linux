@@ -1,12 +1,10 @@
-// Encode path: system FFmpeg. VA-API on Linux; NVENC / AMF / QSV (with a libx264
-// fallback) on Windows. On other targets the crate compiles to nothing.
-#![cfg(any(target_os = "linux", windows))]
+// Encode path: system FFmpeg. VA-API first, then NVENC, then libx264 so capture
+// still works on a machine with no usable GPU encoder.
 
 mod audio_encoder;
 mod compress;
 mod convert;
 mod encoder;
-#[cfg(target_os = "linux")]
 mod hw;
 mod mux;
 mod player;
@@ -54,38 +52,15 @@ pub fn init() -> Result<()> {
     ff::init().map_err(|e| Error::Ffmpeg(e.to_string()))
 }
 
-/// H.264 encoders in priority order for this platform. Hardware first; on
-/// Windows the last entry is the software fallback so capture still works on a
-/// machine with no usable GPU encoder.
+/// H.264 encoders in priority order. Hardware first; the last entry is the
+/// software fallback (needs an FFmpeg built with libx264).
 pub(crate) const H264_CANDIDATES: &[(EncoderKind, &str)] = &[
-    #[cfg(windows)]
-    (EncoderKind::Nvenc, "h264_nvenc"),
-    #[cfg(windows)]
-    (EncoderKind::Amf, "h264_amf"),
-    #[cfg(windows)]
-    (EncoderKind::Qsv, "h264_qsv"),
-    #[cfg(target_os = "linux")]
-    (EncoderKind::Nvenc, "h264_nvenc"),
-    #[cfg(target_os = "linux")]
     (EncoderKind::Vaapi, "h264_vaapi"),
-    #[cfg(target_os = "linux")]
-    (EncoderKind::Qsv, "h264_qsv"),
-    #[cfg(target_os = "linux")]
-    (EncoderKind::Amf, "h264_amf"),
-    // Software fallbacks, tried only when no GPU encoder opens. libx264 needs a
-    // GPL FFmpeg build; h264_mf is Windows' built-in Media Foundation encoder and
-    // is present in LGPL builds too.
-    #[cfg(windows)]
+    (EncoderKind::Nvenc, "h264_nvenc"),
     (EncoderKind::Software, "libx264"),
-    #[cfg(windows)]
-    (EncoderKind::Software, "h264_mf"),
 ];
 
-/// What `Encoder::new` actually tries, in order. Linux keeps its VA-API-only
-/// path; Windows walks every candidate and keeps the first that opens.
-#[cfg(target_os = "linux")]
-pub(crate) const ENCODE_ORDER: &[(EncoderKind, &str)] = &[(EncoderKind::Vaapi, "h264_vaapi")];
-#[cfg(windows)]
+/// What `Encoder::new` actually tries, in order: the first that really opens wins.
 pub(crate) const ENCODE_ORDER: &[(EncoderKind, &str)] = H264_CANDIDATES;
 
 /// Probe H.264 encoders in priority order and return the first whose FFmpeg

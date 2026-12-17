@@ -3,20 +3,18 @@
 ## Local install (any distro)
 
 ```
-./packaging/install.sh
+./packaging/install.sh            # build from source, then install
+./packaging/install.sh --no-build # install what is already in target/release
 ```
 
-Builds release binaries and installs `scd`, `sc`, `sc-gui` to `~/.local/bin`
-plus a desktop launcher. Then start the daemon on login and bind a hotkey.
+Installs `scd`, `sc` and `sc-gui` to `~/.local/bin`, a launcher and icon, and an
+uninstaller at `~/.local/share/simpleclip/uninstall.sh`. No root.
 
-### Hyprland
+## Starting the daemon at login
 
-```
-exec-once = ~/.local/bin/scd
-bind = SUPER, F10, exec, ~/.local/bin/sc save
-```
-
-### systemd user service (alternative to exec-once)
+The daemon keeps this in step with the Settings toggle by itself: on Hyprland the managed
+`~/.config/hypr/simpleclip.conf` gets an `exec-once`, elsewhere an XDG autostart entry is written to
+`~/.config/autostart/simpleclip.desktop`. If your session runs neither, use the systemd unit:
 
 ```
 mkdir -p ~/.config/systemd/user
@@ -24,11 +22,25 @@ cp packaging/systemd/simpleclip.service ~/.config/systemd/user/
 systemctl --user enable --now simpleclip.service
 ```
 
-The daemon needs the Wayland/portal session env; `exec-once` inherits it from the
-compositor directly and is the most reliable option.
+The daemon needs the Wayland and portal environment, which a graphical-session user unit inherits.
 
-## Distributable packages (planned)
+## Shortcuts on a compositor without portal support
 
-- AUR (`PKGBUILD`)
-- AppImage
-- winget (Windows, after the Phase 4 backend)
+Bind these in the compositor's own settings:
+
+```
+sc save          # the last N seconds
+sc screenshot
+sc open          # the app window
+```
+
+## Release tarball
+
+A tag `vX.Y.Z` builds `simpleclip-X.Y.Z-linux-x86_64.tar.gz` (the three programs) in an Arch
+container and attaches it to a GitHub release, with the changelog entry as the notes. The in-app
+updater downloads that file. It is linked against current Arch's FFmpeg.
+
+## Planned
+
+- AUR package
+- AppImage / Flatpak

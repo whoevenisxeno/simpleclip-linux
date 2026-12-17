@@ -1,4 +1,3 @@
-#[cfg(target_os = "linux")]
 use crate::hw;
 use crate::{Error, Result};
 use ffmpeg_next::ffi;
@@ -15,13 +14,12 @@ const TIMEBASE_HZ: i64 = 1_000_000; // microsecond encoder timebase for variable
 /// Global headers are always on so an MP4 muxer built from this encoder gets
 /// SPS/PPS in the container header.
 ///
-/// On Linux frames are uploaded to a VA-API surface. On Windows the hardware
-/// encoders (NVENC, AMF, QSV) take system-memory NV12 directly, so no hardware
-/// frame pool is needed; `new` walks the candidate list and keeps the first that
-/// really opens, ending in libx264.
+/// With VA-API frames are uploaded to a hardware surface. NVENC and libx264 take
+/// system-memory NV12 directly, so no frame pool is needed; `new` walks the
+/// candidate list and keeps the first that really opens.
 pub struct Encoder {
     ctx: *mut ffi::AVCodecContext,
-    // Null on Windows, where frames are sent as plain NV12.
+    // Null unless the encoder is VA-API; other encoders take plain NV12.
     device: *mut ffi::AVBufferRef,
     frames: *mut ffi::AVBufferRef,
     width: i32,
@@ -51,7 +49,7 @@ impl Encoder {
         crate::init()?;
         let (w, h) = (width as i32, height as i32);
         let mut last_err = Error::NoEncoder { codec: "h264" };
-        // `SC_ENCODER=h264_mf` (or any FFmpeg encoder name in the list) pins the
+        // `SC_ENCODER=libx264` (or any FFmpeg encoder name in the list) pins the
         // choice, for testing fallbacks and for working around a driver bug.
         let forced = std::env::var("SC_ENCODER").ok();
         for &(kind, name) in crate::ENCODE_ORDER {
@@ -113,11 +111,9 @@ impl Encoder {
 }
 
 impl Encoder {
-    /// Platform-specific setup before the codec opens. On Linux that is the
-    /// VA-API device and surface pool; VA-API is only ever tried on Linux, and
-    /// other candidates there simply fail to open if the hardware is absent.
+    /// Setup before the codec opens: for VA-API, the device and surface pool.
+    /// Other candidates simply fail to open if the hardware is absent.
     unsafe fn try_open(&mut self, fps: i32, bitrate: i64, gop: i32) -> Result<()> {
-        #[cfg(target_os = "linux")]
         if self.kind == EncoderKind::Vaapi {
             self.device = hw::create_vaapi_device()?;
             self.frames = hw::create_hw_frames_ctx(self.device, self.width, self.height)?;
@@ -162,17 +158,14 @@ impl Encoder {
         c.flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         // Constrain the rate so the ring buffer's byte budget (sized from the
         // configured bitrate) actually holds N seconds.
-        #[cfg(windows)]
-        {
-            c.rc_max_rate = bitrate * 1000;
-            c.rc_buffer_size = (bitrate * 1000) as i32;
-            // Tag the stream BT.709 / limited range to match the converter, so
-            // players don't guess (and shift colours).
-            c.colorspace = ffi::AVColorSpace::AVCOL_SPC_BT709;
-            c.color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
-            c.color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
-            c.color_range = ffi::AVColorRange::AVCOL_RANGE_MPEG;
-        }
+        c.rc_max_rate = bitrate * 1000;
+        c.rc_buffer_size = (bitrate * 1000) as i32;
+        // Tag the stream BT.709 / limited range to match the converter, so
+        // players don't guess (and shift colours).
+        c.colorspace = ffi::AVColorSpace::AVCOL_SPC_BT709;
+        c.color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+        c.color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+        c.color_range = ffi::AVColorRange::AVCOL_RANGE_MPEG;
         let mut opts = ptr::null_mut();
         for (k, v) in encoder_options(self.kind, self.name) {
             let (k, v) = (CString::new(*k).unwrap(), CString::new(*v).unwrap());
@@ -192,11 +185,7 @@ impl Encoder {
 
 /// Encoders that can take BGRA frames and convert on the GPU.
 fn bgra_capable(kind: EncoderKind) -> bool {
-    cfg!(windows)
-        && matches!(
-            kind,
-            EncoderKind::Amf | EncoderKind::Nvenc | EncoderKind::Qsv
-        )
+    kind == EncoderKind::Nvenc
 }
 
 fn bgra_format(kind: EncoderKind) -> ffi::AVPixelFormat {

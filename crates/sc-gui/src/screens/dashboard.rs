@@ -192,10 +192,7 @@ fn stats(app: &ScApp, ui: &mut Ui, s: &StatusReport) {
             )
         })
         .unwrap_or_else(|| "\u{2013}".into());
-    let audio = match (
-        app.cfg.audio.desktop_enabled,
-        cfg!(windows) && app.cfg.audio.mic_enabled,
-    ) {
+    let audio = match (app.cfg.audio.desktop_enabled, app.cfg.audio.mic_enabled) {
         (true, true) => "System + mic",
         (true, false) => "System sound",
         (false, true) => "Microphone",

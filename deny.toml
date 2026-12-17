@@ -4,11 +4,19 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Unmaintained notices for crates that other dependencies pull in (egui's font
+# parser, the zbus family used by the portal and tray crates). None is a
+# vulnerability; they go when those crates move on.
+ignore = [
+    "RUSTSEC-2026-0192",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+]
 
 [licenses]
 version = 2
-# Permissive default build. GPL-only components (e.g. x264) are gated behind an
-# opt-in Cargo feature; a build with those enabled is GPL and is checked separately.
+# Permissive licences only. FFmpeg itself is a system library, not a cargo dependency.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -22,6 +30,13 @@ allow = [
     # ffmpeg-next / ffmpeg-sys-next Rust wrappers. The linked FFmpeg library is
     # system LGPL (not a cargo dep); these bindings are WTFPL (permissive).
     "WTFPL",
+    "BSL-1.0",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense",
+    # egui's bundled default fonts.
+    "OFL-1.1",
+    "LicenseRef-UFL-1.0",
 ]
 confidence-threshold = 0.9
 

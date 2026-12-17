@@ -1,134 +1,205 @@
-//! Names for the keys a shortcut can use, shared by the service (which turns a
-//! shortcut string into a Windows virtual-key code) and the app (which turns the
-//! key you press into a string). Keys without a friendly name are written
-//! `VK_<hex>`, e.g. `VK_C0`, so every key on the keyboard can be a shortcut.
+//! Names for the keys a shortcut can use, shared by the daemon (which turns a
+//! shortcut string into a compositor bind) and the app (which turns the key you
+//! press into a string). A shortcut is written `ALT+F10`: any of `CTRL`, `ALT`,
+//! `SHIFT` and `SUPER`, then one key.
 
-/// Keys with a fixed friendly name: `(name, virtual-key code)`. Letters, digits
-/// and F1 to F24 are handled by rule, not listed here.
-const NAMED: &[(&str, u32)] = &[
-    ("BACKSPACE", 0x08),
-    ("TAB", 0x09),
-    ("ENTER", 0x0D),
-    ("PAUSE", 0x13),
-    ("CAPSLOCK", 0x14),
-    ("ESCAPE", 0x1B),
-    ("SPACE", 0x20),
-    ("PAGEUP", 0x21),
-    ("PAGEDOWN", 0x22),
-    ("END", 0x23),
-    ("HOME", 0x24),
-    ("LEFT", 0x25),
-    ("UP", 0x26),
-    ("RIGHT", 0x27),
-    ("DOWN", 0x28),
-    ("PRINT", 0x2C),
-    ("INSERT", 0x2D),
-    ("DELETE", 0x2E),
-    ("APPS", 0x5D),
-    ("NUM0", 0x60),
-    ("NUM1", 0x61),
-    ("NUM2", 0x62),
-    ("NUM3", 0x63),
-    ("NUM4", 0x64),
-    ("NUM5", 0x65),
-    ("NUM6", 0x66),
-    ("NUM7", 0x67),
-    ("NUM8", 0x68),
-    ("NUM9", 0x69),
-    ("NUMMULTIPLY", 0x6A),
-    ("NUMADD", 0x6B),
-    ("NUMSUBTRACT", 0x6D),
-    ("NUMDECIMAL", 0x6E),
-    ("NUMDIVIDE", 0x6F),
-    ("NUMLOCK", 0x90),
-    ("SCROLLLOCK", 0x91),
-    ("VOLUMEMUTE", 0xAD),
-    ("VOLUMEDOWN", 0xAE),
-    ("VOLUMEUP", 0xAF),
-    ("MEDIANEXT", 0xB0),
-    ("MEDIAPREV", 0xB1),
-    ("MEDIASTOP", 0xB2),
-    ("MEDIAPLAY", 0xB3),
-    (";", 0xBA),
-    ("=", 0xBB),
-    (",", 0xBC),
-    ("-", 0xBD),
-    (".", 0xBE),
-    ("/", 0xBF),
-    ("`", 0xC0),
-    ("[", 0xDB),
-    ("\\", 0xDC),
-    ("]", 0xDD),
-    ("'", 0xDE),
-    ("OEM102", 0xE2),
+/// Keys with a fixed friendly name and the X keysym that compositors know it by.
+/// Letters, digits and F1 to F24 are handled by rule, not listed here.
+const NAMED: &[(&str, &str)] = &[
+    ("BACKSPACE", "BackSpace"),
+    ("TAB", "Tab"),
+    ("ENTER", "Return"),
+    ("PAUSE", "Pause"),
+    ("CAPSLOCK", "Caps_Lock"),
+    ("ESCAPE", "Escape"),
+    ("SPACE", "space"),
+    ("PAGEUP", "Prior"),
+    ("PAGEDOWN", "Next"),
+    ("END", "End"),
+    ("HOME", "Home"),
+    ("LEFT", "Left"),
+    ("UP", "Up"),
+    ("RIGHT", "Right"),
+    ("DOWN", "Down"),
+    ("PRINT", "Print"),
+    ("INSERT", "Insert"),
+    ("DELETE", "Delete"),
+    ("APPS", "Menu"),
+    ("NUM0", "KP_0"),
+    ("NUM1", "KP_1"),
+    ("NUM2", "KP_2"),
+    ("NUM3", "KP_3"),
+    ("NUM4", "KP_4"),
+    ("NUM5", "KP_5"),
+    ("NUM6", "KP_6"),
+    ("NUM7", "KP_7"),
+    ("NUM8", "KP_8"),
+    ("NUM9", "KP_9"),
+    ("NUMMULTIPLY", "KP_Multiply"),
+    ("NUMADD", "KP_Add"),
+    ("NUMSUBTRACT", "KP_Subtract"),
+    ("NUMDECIMAL", "KP_Decimal"),
+    ("NUMDIVIDE", "KP_Divide"),
+    ("NUMLOCK", "Num_Lock"),
+    ("SCROLLLOCK", "Scroll_Lock"),
+    ("VOLUMEMUTE", "XF86AudioMute"),
+    ("VOLUMEDOWN", "XF86AudioLowerVolume"),
+    ("VOLUMEUP", "XF86AudioRaiseVolume"),
+    ("MEDIANEXT", "XF86AudioNext"),
+    ("MEDIAPREV", "XF86AudioPrev"),
+    ("MEDIASTOP", "XF86AudioStop"),
+    ("MEDIAPLAY", "XF86AudioPlay"),
+    (";", "semicolon"),
+    ("=", "equal"),
+    (",", "comma"),
+    ("-", "minus"),
+    (".", "period"),
+    ("/", "slash"),
+    ("`", "grave"),
+    ("[", "bracketleft"),
+    ("\\", "backslash"),
+    ("]", "bracketright"),
+    ("'", "apostrophe"),
 ];
 
 /// Other spellings that mean the same key.
-const ALIASES: &[(&str, u32)] = &[
-    ("PRINTSCREEN", 0x2C),
-    ("PRTSC", 0x2C),
-    ("INS", 0x2D),
-    ("DEL", 0x2E),
-    ("PGUP", 0x21),
-    ("PGDN", 0x22),
-    ("RETURN", 0x0D),
-    ("ESC", 0x1B),
-    ("BACKTICK", 0xC0),
-    ("GRAVE", 0xC0),
-    ("TILDE", 0xC0),
-    ("PLUS", 0xBB),
-    ("MINUS", 0xBD),
-    ("COMMA", 0xBC),
-    ("PERIOD", 0xBE),
-    ("SLASH", 0xBF),
-    ("SEMICOLON", 0xBA),
-    ("QUOTE", 0xDE),
-    ("BACKSLASH", 0xDC),
+const ALIASES: &[(&str, &str)] = &[
+    ("PRINTSCREEN", "PRINT"),
+    ("PRTSC", "PRINT"),
+    ("INS", "INSERT"),
+    ("DEL", "DELETE"),
+    ("PGUP", "PAGEUP"),
+    ("PGDN", "PAGEDOWN"),
+    ("RETURN", "ENTER"),
+    ("ESC", "ESCAPE"),
+    ("BACKTICK", "`"),
+    ("GRAVE", "`"),
+    ("TILDE", "`"),
+    ("PLUS", "="),
+    ("EQUALS", "="),
+    ("OPENBRACKET", "["),
+    ("CLOSEBRACKET", "]"),
+    ("MINUS", "-"),
+    ("COMMA", ","),
+    ("PERIOD", "."),
+    ("SLASH", "/"),
+    ("SEMICOLON", ";"),
+    ("QUOTE", "'"),
+    ("BACKSLASH", "\\"),
 ];
 
-/// Virtual-key codes that are not a key to press on their own: the mouse
-/// buttons, the modifiers (left, right and generic) and Windows' placeholders.
-fn is_reserved(vk: u32) -> bool {
-    matches!(vk, 0x00..=0x07 | 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5 | 0xE5 | 0xE7 | 0xFF)
-}
-
-/// The virtual-key code for a key name (any case), or `None` if it isn't one.
-pub fn vk_from_name(name: &str) -> Option<u32> {
+/// The canonical name for a key written any way (any case, an alias), or `None`
+/// if it isn't a key SimpleClip knows.
+pub fn canonical_name(name: &str) -> Option<String> {
     let k = name.trim().to_ascii_uppercase();
     if let Some(n) = k.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
-        return (1..=24).contains(&n).then_some(0x6F + n); // VK_F1 = 0x70
+        return (1..=24).contains(&n).then(|| format!("F{n}"));
     }
     if k.len() == 1 {
         let c = k.as_bytes()[0];
         if c.is_ascii_uppercase() || c.is_ascii_digit() {
-            return Some(c as u32); // VK codes for A-Z / 0-9 are their ASCII values
+            return Some(k);
         }
     }
-    if let Some(hex) = k.strip_prefix("VK_") {
-        let vk = u32::from_str_radix(hex, 16).ok()?;
-        return (vk <= 0xFE && !is_reserved(vk)).then_some(vk);
+    if let Some((_, canon)) = ALIASES.iter().find(|(a, _)| *a == k) {
+        return Some((*canon).to_string());
     }
     NAMED
         .iter()
-        .chain(ALIASES)
         .find(|(n, _)| *n == k)
-        .map(|(_, vk)| *vk)
+        .map(|(n, _)| (*n).to_string())
 }
 
-/// The name to store for a virtual-key code, or `None` for keys that can't be
-/// a shortcut on their own (modifiers, mouse buttons).
-pub fn name_from_vk(vk: u32) -> Option<String> {
-    if is_reserved(vk) {
-        return None;
+/// The X keysym name for a key name, which is what Hyprland binds and the
+/// GlobalShortcuts portal take (`F10` stays `F10`, `ENTER` becomes `Return`).
+pub fn keysym(name: &str) -> Option<String> {
+    let canon = canonical_name(name)?;
+    if canon.len() == 1 && canon.as_bytes()[0].is_ascii_alphabetic() {
+        return Some(canon.to_ascii_lowercase());
     }
-    Some(match vk {
-        0x70..=0x87 => format!("F{}", vk - 0x6F),
-        0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
-        _ => match NAMED.iter().find(|(_, v)| *v == vk) {
-            Some((n, _)) => (*n).to_string(),
-            None => format!("VK_{vk:02X}"),
-        },
-    })
+    NAMED
+        .iter()
+        .find(|(n, _)| *n == canon)
+        .map(|(_, sym)| (*sym).to_string())
+        .or(Some(canon))
+}
+
+/// A parsed shortcut: modifiers in a fixed order, and the key's canonical name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortcut {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub sup: bool,
+    pub key: String,
+}
+
+impl Shortcut {
+    /// Parse "CTRL+ALT+F10" style text. Exactly one non-modifier key is required.
+    pub fn parse(spec: &str) -> Option<Self> {
+        let mut s = Self {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            sup: false,
+            key: String::new(),
+        };
+        let mut key = None;
+        for part in spec.split('+').map(|p| p.trim()) {
+            match part.to_ascii_uppercase().as_str() {
+                "CTRL" | "CONTROL" => s.ctrl = true,
+                "ALT" => s.alt = true,
+                "SHIFT" => s.shift = true,
+                "SUPER" | "WIN" | "META" | "CMD" | "MOD" => s.sup = true,
+                "" => return None,
+                _ => {
+                    if key.replace(canonical_name(part)?).is_some() {
+                        return None; // two non-modifier keys
+                    }
+                }
+            }
+        }
+        s.key = key?;
+        Some(s)
+    }
+
+    /// Hyprland's modifier list, e.g. `ALT SHIFT`.
+    pub fn hypr_mods(&self) -> String {
+        let mut m = Vec::new();
+        if self.sup {
+            m.push("SUPER");
+        }
+        if self.ctrl {
+            m.push("CTRL");
+        }
+        if self.alt {
+            m.push("ALT");
+        }
+        if self.shift {
+            m.push("SHIFT");
+        }
+        m.join(" ")
+    }
+
+    /// The XDG shortcuts spec trigger, e.g. `CTRL+ALT+F10`, as the
+    /// GlobalShortcuts portal wants it.
+    pub fn portal_trigger(&self) -> String {
+        let mut parts = Vec::new();
+        if self.sup {
+            parts.push("LOGO".to_string());
+        }
+        if self.ctrl {
+            parts.push("CTRL".to_string());
+        }
+        if self.alt {
+            parts.push("ALT".to_string());
+        }
+        if self.shift {
+            parts.push("SHIFT".to_string());
+        }
+        parts.push(keysym(&self.key).unwrap_or_else(|| self.key.clone()));
+        parts.join("+")
+    }
 }
 
 #[cfg(test)]
@@ -136,39 +207,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_usable_key_round_trips() {
-        for vk in 0..=0xFFu32 {
-            match name_from_vk(vk) {
-                Some(name) => assert_eq!(vk_from_name(&name), Some(vk), "{name} ({vk:#x})"),
-                None => assert!(is_reserved(vk)),
-            }
-        }
+    fn names_are_canonical() {
+        assert_eq!(canonical_name("f10").as_deref(), Some("F10"));
+        assert_eq!(canonical_name("backtick").as_deref(), Some("`"));
+        assert_eq!(canonical_name("Return").as_deref(), Some("ENTER"));
+        assert_eq!(canonical_name("a").as_deref(), Some("A"));
+        assert_eq!(canonical_name("7").as_deref(), Some("7"));
+        assert!(canonical_name("F25").is_none());
+        assert!(canonical_name("NOPE").is_none());
+        assert!(canonical_name("").is_none());
     }
 
     #[test]
-    fn punctuation_and_navigation_keys() {
-        assert_eq!(vk_from_name("`"), Some(0xC0));
-        assert_eq!(vk_from_name("backtick"), Some(0xC0));
-        assert_eq!(vk_from_name("-"), Some(0xBD));
-        assert_eq!(vk_from_name("left"), Some(0x25));
-        assert_eq!(vk_from_name("NumAdd"), Some(0x6B));
-        assert_eq!(vk_from_name("F24"), Some(0x87));
-        assert_eq!(vk_from_name("7"), Some(b'7' as u32));
+    fn keysyms_match_what_compositors_expect() {
+        assert_eq!(keysym("F10").as_deref(), Some("F10"));
+        assert_eq!(keysym("`").as_deref(), Some("grave"));
+        assert_eq!(keysym("enter").as_deref(), Some("Return"));
+        assert_eq!(keysym("g").as_deref(), Some("g"));
+        assert_eq!(keysym("5").as_deref(), Some("5"));
+        assert_eq!(keysym("pageup").as_deref(), Some("Prior"));
     }
 
     #[test]
-    fn unnamed_keys_use_hex() {
-        assert_eq!(name_from_vk(0xFA).as_deref(), Some("VK_FA"));
-        assert_eq!(vk_from_name("vk_fa"), Some(0xFA));
-    }
-
-    #[test]
-    fn rejects_modifiers_and_nonsense() {
-        assert!(vk_from_name("VK_11").is_none()); // Ctrl
-        assert!(vk_from_name("VK_FF").is_none());
-        assert!(vk_from_name("VK_ZZ").is_none());
-        assert!(vk_from_name("F25").is_none());
-        assert!(vk_from_name("NOPE").is_none());
-        assert!(vk_from_name("").is_none());
+    fn shortcuts_parse() {
+        let s = Shortcut::parse("ctrl+Alt+f10").unwrap();
+        assert!(s.ctrl && s.alt && !s.shift && !s.sup);
+        assert_eq!(s.key, "F10");
+        assert_eq!(s.hypr_mods(), "CTRL ALT");
+        assert_eq!(s.portal_trigger(), "CTRL+ALT+F10");
+        assert_eq!(Shortcut::parse("WIN+`").unwrap().hypr_mods(), "SUPER");
+        assert!(Shortcut::parse("ALT+F9+F10").is_none());
+        assert!(Shortcut::parse("ALT+").is_none());
+        assert!(Shortcut::parse("ALT").is_none());
+        assert!(Shortcut::parse("").is_none());
     }
 }

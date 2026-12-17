@@ -100,7 +100,7 @@ pub struct EncodeSettings {
     pub bitrate_kbps: u32,
     pub gop_frames: u32,
     /// Let the GPU encoder do the BGRA to YUV colour conversion instead of the CPU
-    /// (Windows, NVENC/AMF/QuickSync). Lowers CPU use; falls back automatically.
+    /// (NVENC only). Lowers CPU use; falls back automatically.
     pub gpu_convert: bool,
     /// Scale the picture down so it is at most this many pixels tall (`None` keeps the
     /// screen's own size). Smaller pictures mean smaller files and less work.
@@ -119,8 +119,9 @@ pub struct SaveSettings {
     pub warn_at_gb: u32,
 }
 
-/// Windows uses these directly (RegisterHotKey). On Linux they are advisory:
-/// the wizard teaches a compositor bind to `sc save` instead.
+/// Global shortcuts. The daemon registers them with the compositor itself:
+/// Hyprland binds (a managed config snippet), or the GlobalShortcuts portal on
+/// KDE and GNOME. On any other compositor, bind a key to `sc save` yourself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct HotkeySettings {
@@ -152,19 +153,19 @@ pub struct GeneralSettings {
     pub settings_version: Option<u32>,
     /// The app version that last ran, so an update can say "Updated to ...".
     pub last_version: Option<String>,
-    /// Colour theme id ("system" follows Windows light/dark; the app knows the others).
+    /// Colour theme id ("system" follows the desktop light/dark; the app knows the others).
     pub theme: String,
     /// Optional accent colour as `#rrggbb`, drawn over the theme's own.
     pub accent: Option<String>,
     /// After saving a trim, offer to copy the clip or compress it for Discord.
     pub share_prompt: bool,
     /// Show the game you are in and how long you have been clipping on your Discord
-    /// profile (Windows; only does anything while the Discord app is running).
+    /// profile (only does anything while the Discord app is running).
     pub discord_presence: bool,
     pub notify: bool,
     pub post_save_hook: Option<PathBuf>,
-    /// Start the daemon at sign-in (Windows). On by default; the daemon keeps the
-    /// OS startup entry in step with this.
+    /// Start the daemon at login. On by default; the daemon keeps the XDG
+    /// autostart entry in step with this.
     pub autostart: bool,
     /// Set once the first-launch wizard finishes, so it never runs again.
     pub setup_complete: bool,
@@ -198,9 +199,8 @@ impl Default for AudioSettings {
             desktop_enabled: true,
             desktop_device: String::new(),
             mic_device: None,
-            // On by default on Windows, where mic capture is implemented; the
-            // wizard and Settings let you turn it off.
-            mic_enabled: cfg!(windows),
+            // On by default; the wizard and Settings let you turn it off.
+            mic_enabled: true,
             tracks: AudioTracks::Mixed,
             desktop_volume: 100,
             mic_volume: 100,
@@ -244,35 +244,25 @@ impl Default for SaveSettings {
 
 impl Default for HotkeySettings {
     fn default() -> Self {
-        // Windows reserves most Win+key combos for the shell, so default to Alt.
-        if cfg!(windows) {
-            Self {
-                save: "ALT+F10".to_string(),
-                screenshot: "ALT+F9".to_string(),
-                open: "ALT+F8".to_string(),
-            }
-        } else {
-            Self {
-                save: "SUPER+F10".to_string(),
-                screenshot: "SUPER+F9".to_string(),
-                open: "SUPER+F8".to_string(),
-            }
+        Self {
+            save: "ALT+F10".to_string(),
+            screenshot: "ALT+F9".to_string(),
+            open: "ALT+F8".to_string(),
         }
     }
 }
 
 impl SaveSettings {
-    /// Where clips are written: the configured directory, else the user's Videos
-    /// folder (in a `SimpleClip` subfolder on Windows, so clips don't mix with
-    /// everything else living in Videos).
+    /// Where clips are written: the configured directory, else a `SimpleClip`
+    /// subfolder of the user's Videos folder, so clips don't mix with everything
+    /// else living in Videos.
     pub fn resolve_dir(&self) -> PathBuf {
         if let Some(dir) = &self.directory {
             return dir.clone();
         }
         let videos = directories::UserDirs::new().and_then(|d| d.video_dir().map(PathBuf::from));
         match videos {
-            Some(v) if cfg!(windows) => v.join("SimpleClip"),
-            Some(v) => v,
+            Some(v) => v.join("SimpleClip"),
             None => PathBuf::from("."),
         }
     }

@@ -74,8 +74,20 @@ fn dispatch(req: Request, daemon: &Daemon) -> Response {
             Response::Ok
         }
         Request::TestNotification => {
-            #[cfg(windows)]
             crate::notify::test(&daemon.config.read().unwrap());
+            Response::Ok
+        }
+        Request::OpenWindow => {
+            crate::actions::run(daemon, "open");
+            Response::Ok
+        }
+        Request::ChooseScreen => {
+            sc_capture::forget_screen();
+            let d = daemon.clone();
+            std::thread::spawn(move || {
+                d.stop_capture();
+                d.start_capture();
+            });
             Response::Ok
         }
         Request::Shutdown => {
@@ -134,48 +146,28 @@ fn dispatch(req: Request, daemon: &Daemon) -> Response {
             daemon.set_paused(false);
             Response::Ok
         }
-        // Enumeration is served by the Windows capture backend; elsewhere the
-        // daemon reports nothing detected rather than faking devices, and the
-        // wizard handles the empty case.
-        #[cfg(windows)]
         Request::ListMonitors => match sc_capture::list_monitors() {
             Ok(monitors) => Response::Monitors { monitors },
             Err(e) => Response::Error {
                 message: e.to_string(),
             },
         },
-        #[cfg(windows)]
         Request::ListAudioDevices => match sc_capture::list_audio_devices() {
             Ok(devices) => Response::AudioDevices { devices },
             Err(e) => Response::Error {
                 message: e.to_string(),
             },
         },
-        #[cfg(not(windows))]
-        Request::ListMonitors => Response::Monitors {
-            monitors: Vec::new(),
-        },
-        #[cfg(not(windows))]
-        Request::ListAudioDevices => Response::AudioDevices {
-            devices: Vec::new(),
-        },
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn media_duration(path: &std::path::Path) -> Result<f64, String> {
     sc_ffmpeg::probe_duration(path).map_err(|e| e.to_string())
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-fn media_duration(_: &std::path::Path) -> Result<f64, String> {
-    Err("not supported on this platform".into())
 }
 
 /// Trim `path` to `[start, end]` seconds into `<name>-trim.mp4`. Where it goes
 /// depends on `dest`: the configured trim folder (else beside the original), always
 /// beside the original, or a scratch folder for previews.
-#[cfg(any(target_os = "linux", windows))]
 fn trim(
     path: &std::path::Path,
     start: f64,
@@ -212,7 +204,6 @@ fn trim(
 }
 
 /// A scratch folder for trim previews; files older than a day are removed.
-#[cfg(any(target_os = "linux", windows))]
 fn preview_dir() -> Result<std::path::PathBuf, String> {
     let dir = std::env::temp_dir().join("SimpleClip-previews");
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't create preview folder: {e}"))?;
@@ -233,19 +224,7 @@ fn preview_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-fn trim(
-    _: &std::path::Path,
-    _: f64,
-    _: f64,
-    _: sc_core::ipc::TrimDest,
-    _: Option<std::path::PathBuf>,
-) -> Result<(std::path::PathBuf, f64), String> {
-    Err("not supported on this platform".into())
-}
-
 /// Shrink `path` to at most `target_mb` megabytes into `<name>-<n>mb.mp4` beside it.
-#[cfg(any(target_os = "linux", windows))]
 fn compress(path: &std::path::Path, target_mb: u32) -> Result<(std::path::PathBuf, f64), String> {
     if target_mb == 0 || target_mb > 500 {
         return Err("choose a size between 1 and 500 MB".into());
@@ -266,9 +245,4 @@ fn compress(path: &std::path::Path, target_mb: u32) -> Result<(std::path::PathBu
     sc_ffmpeg::compress_to_size(path, &out, target).map_err(|e| e.to_string())?;
     let secs = media_duration(&out).unwrap_or(0.0);
     Ok((out, secs))
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-fn compress(_: &std::path::Path, _: u32) -> Result<(std::path::PathBuf, f64), String> {
-    Err("not supported on this platform".into())
 }

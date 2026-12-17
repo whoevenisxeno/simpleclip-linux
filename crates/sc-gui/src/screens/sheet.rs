@@ -414,7 +414,7 @@ pub fn move_clip_to_new_folder(app: &mut ScApp, clip: &Clip) {
 pub(crate) fn delete_clip(app: &mut ScApp, clip: &Clip) {
     if gallery::delete(&clip.path) {
         app.library.forget(&clip.path);
-        app.toast("Moved to the Recycle Bin", ToastKind::Ok);
+        app.toast("Moved to the Trash", ToastKind::Ok);
     } else {
         app.toast("Couldn’t delete that file", ToastKind::Error);
     }

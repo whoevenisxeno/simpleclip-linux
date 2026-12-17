@@ -1,5 +1,5 @@
 //! The built-in colour themes, and applying one. The default, "SimpleClip", is the
-//! original look and follows Windows light and dark; the others are fixed palettes.
+//! original look and follows the desktop's light and dark; the others are fixed palettes.
 //! An accent colour can be laid over any theme.
 
 use crate::theme::{self, Palette, DARK, LIGHT};
@@ -264,13 +264,97 @@ pub fn parse_hex(hex: &str) -> Option<Color32> {
     Some(Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
 }
 
+/// 0 = not known yet, 1 = dark, 2 = light: what the desktop says.
+static DESKTOP_SCHEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Ask the desktop for its colour scheme: the standard settings portal first
+/// (GNOME, KDE, COSMIC, Hyprland with a portal), then GNOME's own setting.
+fn read_desktop_scheme() -> u8 {
+    use std::process::Command;
+    let out = |mut c: Command| {
+        c.stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    let mut portal = Command::new("gdbus");
+    portal.args([
+        "call",
+        "--session",
+        "--dest",
+        "org.freedesktop.portal.Desktop",
+        "--object-path",
+        "/org/freedesktop/portal/desktop",
+        "--method",
+        "org.freedesktop.portal.Settings.Read",
+        "org.freedesktop.appearance",
+        "color-scheme",
+    ]);
+    if let Some(text) = out(portal) {
+        // "(<<uint32 1>>,)": 1 is dark, 2 is light, 0 is no preference.
+        if text.contains("uint32 1") {
+            return 1;
+        }
+        if text.contains("uint32 2") {
+            return 2;
+        }
+    }
+    let mut g = Command::new("gsettings");
+    g.args(["get", "org.gnome.desktop.interface", "color-scheme"]);
+    match out(g).as_deref().map(str::trim) {
+        Some("'prefer-dark'") => 1,
+        Some("'prefer-light'") | Some("'default'") => 2,
+        _ => 0,
+    }
+}
+
+/// Follow the desktop's light/dark setting: read it now, and keep reading it so a
+/// switch in the system settings shows up while the app is open.
+fn follow_desktop(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering;
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        DESKTOP_SCHEME.store(read_desktop_scheme(), Ordering::Relaxed);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let now = read_desktop_scheme();
+            if DESKTOP_SCHEME.swap(now, Ordering::Relaxed) != now {
+                ctx.request_repaint();
+            }
+        });
+    });
+    apply_desktop_scheme(ctx);
+}
+
+/// Per frame: when the default look is on, match light or dark to the desktop.
+/// (Unknown means dark, the app's own original.)
+pub fn apply_desktop_scheme(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering;
+    let default_look = ctx
+        .data(|m| m.get_temp::<Option<Palette>>(palette_id()))
+        .flatten()
+        .is_none();
+    if !default_look {
+        return;
+    }
+    let want = match DESKTOP_SCHEME.load(Ordering::Relaxed) {
+        2 => egui::ThemePreference::Light,
+        _ => egui::ThemePreference::Dark,
+    };
+    if ctx.options(|o| o.theme_preference) != want {
+        ctx.set_theme(want);
+    }
+}
+
 /// Switch to theme `id` (an unknown id means the default) with an optional accent.
 pub fn set_theme(ctx: &egui::Context, id: &str, accent: Option<&str>) {
     let def = THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0]);
     let accent = accent.and_then(parse_hex);
     match def.pal {
         None => {
-            // The original look: Windows decides light or dark.
+            // The original look: the desktop decides light or dark.
             let (mut d, mut l) = (DARK, LIGHT);
             if let Some(a) = accent {
                 d.accent = a;
@@ -287,7 +371,7 @@ pub fn set_theme(ctx: &egui::Context, id: &str, accent: Option<&str>) {
                     }
                 }
             });
-            ctx.set_theme(egui::ThemePreference::System);
+            follow_desktop(ctx);
         }
         Some(mut p) => {
             if let Some(a) = accent {

@@ -33,6 +33,10 @@ pub enum Request {
     Shutdown,
     /// Show a sample save card (and play the sound) with the current settings.
     TestNotification,
+    /// Bring the SimpleClip window up (or put it away if it is in front).
+    OpenWindow,
+    /// Forget the screen chosen in the share dialog and ask again.
+    ChooseScreen,
     /// A small preview image of a saved clip, for the gallery.
     Thumbnail {
         path: PathBuf,

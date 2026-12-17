@@ -73,9 +73,7 @@ enum AudioMode {
 
 impl AudioMode {
     fn from_config(cfg: &Config) -> Self {
-        // Microphone capture is implemented for Windows only.
-        let mic = cfg!(windows) && cfg.audio.mic_enabled;
-        match (cfg.audio.desktop_enabled, mic) {
+        match (cfg.audio.desktop_enabled, cfg.audio.mic_enabled) {
             (true, true) if cfg.audio.tracks == AudioTracks::Separate => Self::Separate,
             (true, true) => Self::Mixed,
             (false, true) => Self::Single(AudioRole::Microphone),
@@ -118,15 +116,14 @@ impl Pipeline {
         // Audio is tiny; never drop it (gaps cause audible artifacts), unlike video.
         let (atx, arx) = crossbeam_channel::unbounded();
         let mode = AudioMode::from_config(cfg);
-        let want_audio = cfg.audio.desktop_enabled || (cfg!(windows) && cfg.audio.mic_enabled);
+        let want_audio = cfg.audio.desktop_enabled || cfg.audio.mic_enabled;
         let audio_tx = want_audio.then_some(atx);
         let opts = sc_capture::Options {
-            monitor_id: cfg.capture.monitor_id.clone(),
             show_cursor: cfg.capture.show_cursor,
             fps: cfg.capture.target_fps,
             desktop_audio: cfg.audio.desktop_enabled,
             audio_device: cfg.audio.desktop_device.clone(),
-            mic_enabled: cfg!(windows) && cfg.audio.mic_enabled,
+            mic_enabled: cfg.audio.mic_enabled,
             mic_device: cfg.audio.mic_device.clone().unwrap_or_default(),
         };
         let cap = sc_capture::start(vtx, audio_tx, &opts).context("starting capture")?;
@@ -262,7 +259,7 @@ impl Pipeline {
             height,
             fps,
             audio_tracks = audio_tracks.len(),
-            mic = cfg!(windows) && cfg.audio.mic_enabled,
+            mic = cfg.audio.mic_enabled,
             "capture pipeline running"
         );
         Ok(Self {
@@ -429,6 +426,15 @@ impl Pipeline {
                 }
             }
         }
+        tracing::debug!(
+            video_first_ms = first / 1_000_000,
+            video_last_ms = last / 1_000_000,
+            audio = ?audio.iter().map(|a| (
+                a.first().map(|p| p.timestamp.as_nanos() / 1_000_000),
+                a.last().map(|p| p.timestamp.as_nanos() / 1_000_000)
+            )).collect::<Vec<_>>(),
+            "save: packet ranges"
+        );
         let params: Vec<(&CodecParams, i32)> = metas.iter().map(|m| (&*m.params, m.rate)).collect();
         let mut mux = if params.is_empty() {
             Mp4Muxer::from_params(path, &self.video_params).context("open muxer")?
@@ -446,7 +452,6 @@ impl Pipeline {
     }
 
     /// Write the most recent captured frame to `path` as a PNG.
-    #[cfg(windows)]
     pub fn screenshot(&self, path: &Path) -> Result<()> {
         let frame = self
             ._capture

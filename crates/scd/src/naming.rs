@@ -9,7 +9,6 @@ pub fn clip_path(cfg: &Config, app: Option<&str>) -> PathBuf {
 }
 
 /// Same naming/folder rules as clips, for a screenshot (`png`).
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn screenshot_path(cfg: &Config, app: Option<&str>) -> PathBuf {
     media_path(cfg, app, "png")
 }
@@ -73,53 +72,39 @@ fn clean(s: &str) -> String {
     out.trim_matches(&['-', '_'][..]).to_string()
 }
 
-/// Best-effort foreground app/game name for the {app} token.
-#[cfg(windows)]
+/// Best-effort foreground app/game name for the {app} token: the game's name
+/// when it is one, else the program's window class.
 pub fn foreground_app() -> Option<String> {
-    let exe = crate::win::foreground_exe()?;
-    let stem = exe.file_stem()?.to_str()?.to_ascii_lowercase();
-    // The desktop/shell and our own windows aren't a meaningful clip source.
-    if matches!(stem.as_str(), "explorer" | "scd" | "sc-gui" | "searchhost") {
+    let fg = crate::lin::foreground()?;
+    // The save cards and our own windows aren't a meaningful clip source.
+    if matches!(fg.class.as_str(), "simpleclip" | "scd" | "sc-gui") {
         return None;
     }
-    let app = clean(&stem);
+    let name = crate::games::detect(&fg).unwrap_or(fg.class);
+    let app = clean(&name.to_ascii_lowercase());
     (!app.is_empty()).then_some(app)
 }
 
-/// Best-effort foreground app/game name for the {app} token (Hyprland).
-#[cfg(not(windows))]
-pub fn foreground_app() -> Option<String> {
-    let out = std::process::Command::new("hyprctl")
-        .args(["activewindow", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let class = v
-        .get("class")
-        .and_then(|c| c.as_str())
-        .filter(|s| !s.is_empty())?;
-    let app = clean(&class.to_ascii_lowercase());
-    (!app.is_empty()).then_some(app)
-}
-
-/// Local wall-clock time on Windows, so clip names match the user's clock.
-#[cfg(windows)]
+/// Local wall-clock time, so clip names match the user's clock.
 fn now() -> (i64, u32, u32, u32, u32, u32) {
-    let t = crate::win::local_time();
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return now_utc();
+    }
     (
-        t.0 as i64, t.1 as u32, t.2 as u32, t.3 as u32, t.4 as u32, t.5 as u32,
+        tm.tm_year as i64 + 1900,
+        tm.tm_mon as u32 + 1,
+        tm.tm_mday as u32,
+        tm.tm_hour as u32,
+        tm.tm_min as u32,
+        tm.tm_sec as u32,
     )
 }
 
-#[cfg(not(windows))]
-fn now() -> (i64, u32, u32, u32, u32, u32) {
-    now_utc()
-}
-
-#[cfg_attr(windows, allow(dead_code))]
 fn now_utc() -> (i64, u32, u32, u32, u32, u32) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -138,7 +123,6 @@ fn now_utc() -> (i64, u32, u32, u32, u32, u32) {
 }
 
 /// Howard Hinnant's days-to-civil-date algorithm (days since 1970-01-01 -> Y/M/D).
-#[cfg_attr(windows, allow(dead_code))]
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);

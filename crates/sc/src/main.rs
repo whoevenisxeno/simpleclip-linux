@@ -61,6 +61,10 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         mb: u32,
     },
+    /// Bring the SimpleClip window up (or put it away if it is in front).
+    Open,
+    /// Forget the screen chosen in the share dialog and ask again.
+    ChooseScreen,
     /// List displays that can be captured.
     Monitors,
     /// List audio output devices whose sound can be captured.
@@ -105,6 +109,8 @@ fn main() -> Result<()> {
             },
             false,
         ),
+        Command::Open => (Request::OpenWindow, false),
+        Command::ChooseScreen => (Request::ChooseScreen, false),
         Command::Monitors => (Request::ListMonitors, false),
         Command::AudioDevices => (Request::ListAudioDevices, false),
         Command::TestNotification => (Request::TestNotification, false),

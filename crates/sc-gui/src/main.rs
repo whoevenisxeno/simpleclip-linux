@@ -1,11 +1,8 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod app;
 mod config_io;
 mod daemon;
 mod dialogs;
 mod library;
-#[cfg(windows)]
 mod player;
 mod presets;
 mod screens;
@@ -13,14 +10,12 @@ mod star;
 mod theme;
 mod themes;
 mod thumbs;
-#[cfg(windows)]
 mod update;
 mod widgets;
 
 use app::ScApp;
 
-/// The app icon, decoded for the window/taskbar (the .exe's own icon is embedded
-/// at build time by build.rs).
+/// The app icon, decoded for the window.
 fn window_icon() -> Option<egui::IconData> {
     let bytes = include_bytes!("../../../assets/icon-256.png");
     let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes[..]))
@@ -39,34 +34,33 @@ fn window_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Only one SimpleClip window at a time: the first instance keeps an exclusive lock
-/// file open for as long as it runs, and a second one exits straight away.
+/// Only one SimpleClip window at a time: the first instance keeps an exclusive
+/// lock on a file for as long as it runs, and a second one exits straight away.
 /// Returns `false` when another window already holds the lock.
-#[cfg(windows)]
 fn claim_single_instance() -> (bool, Option<std::fs::File>) {
-    use std::os::windows::fs::OpenOptionsExt;
-    let Some(dirs) = directories::ProjectDirs::from("", "", "SimpleClip") else {
-        return (true, None);
-    };
-    let dir = dirs.data_local_dir().to_path_buf();
+    use std::os::fd::AsRawFd;
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("simpleclip");
     let _ = std::fs::create_dir_all(&dir);
-    match std::fs::OpenOptions::new()
-        .write(true)
+    let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
-        .share_mode(0)
+        .write(true)
         .open(dir.join("gui.lock"))
-    {
-        Ok(f) => (true, Some(f)),
-        // Sharing violation: another window has it. Any other error: carry on.
-        Err(e) if e.raw_os_error() == Some(32) => (false, None),
-        Err(_) => (true, None),
+    else {
+        return (true, None);
+    };
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        (true, Some(file))
+    } else {
+        (false, None)
     }
 }
 
 fn main() -> eframe::Result<()> {
     // (The design-review run opens its own windows and must not be blocked.)
-    #[cfg(windows)]
     let _instance = if std::env::var_os("SC_GUI_SHOTS").is_some() {
         None
     } else {
@@ -79,7 +73,10 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1080.0, 720.0])
         .with_min_inner_size([820.0, 560.0])
-        .with_title("SimpleClip");
+        .with_title("SimpleClip")
+        // The compositor matches this to the desktop entry (icon, taskbar grouping)
+        // and the daemon finds the window by it.
+        .with_app_id("simpleclip");
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }

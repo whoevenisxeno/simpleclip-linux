@@ -11,7 +11,7 @@ enum SaveMode {
     /// Keep the original and add a trimmed copy.
     #[default]
     Copy,
-    /// Keep only the trimmed version (the original goes to the Recycle Bin).
+    /// Keep only the trimmed version (the original goes to the Trash).
     Replace,
 }
 
@@ -27,24 +27,19 @@ pub struct TrimState {
     /// Where the last trimmed copy was saved.
     result: Option<PathBuf>,
     /// The in-app player showing the selection live.
-    #[cfg(windows)]
     player: Option<crate::player::Player>,
 }
 
 impl TrimState {
     /// Stop and close the player (leaving the screen must silence it).
     pub fn stop_player(&mut self) {
-        #[cfg(windows)]
-        {
-            self.player = None;
-        }
+        self.player = None;
     }
 
     /// For the design-review run: select a range as if a handle was dragged.
     pub fn demo_select(&mut self, start: f64, end: f64) {
         self.start = start;
         self.end = end.min(self.duration.unwrap_or(end));
-        #[cfg(windows)]
         if let Some(p) = self.player.as_mut() {
             p.set_range(self.start, self.end);
             p.focus(self.start);
@@ -53,7 +48,6 @@ impl TrimState {
 
     /// For the design-review run: start playing the selection.
     pub fn demo_play(&mut self) {
-        #[cfg(windows)]
         if let Some(p) = self.player.as_mut() {
             p.toggle();
         }
@@ -71,12 +65,9 @@ impl TrimState {
             Ok(Response::Probed { duration_secs }) => {
                 self.duration = Some(duration_secs);
                 self.end = duration_secs;
-                #[cfg(windows)]
-                {
-                    let mut p = crate::player::Player::open_paused(path, 0.0);
-                    p.set_range(0.0, duration_secs);
-                    self.player = Some(p);
-                }
+                let mut p = crate::player::Player::open_paused(path, 0.0);
+                p.set_range(0.0, duration_secs);
+                self.player = Some(p);
             }
             Ok(Response::Error { message }) => self.error = Some(message),
             Ok(_) => self.error = Some("Unexpected reply from SimpleClip".into()),
@@ -131,13 +122,10 @@ pub fn view(app: &mut ScApp, ui: &mut Ui, path: &Path) {
     };
 
     // ---- the player: the selection, live ----
-    #[cfg(windows)]
     if let Some(pl) = app.trim.player.as_mut() {
         pl.set_range(app.trim.start, app.trim.end);
         pl.show(ui);
     }
-    #[cfg(not(windows))]
-    widgets::secondary(ui, "The live trim preview needs Windows.");
     ui.add_space(10.0);
 
     // ---- the selection ----
@@ -148,7 +136,6 @@ pub fn view(app: &mut ScApp, ui: &mut Ui, path: &Path) {
         widgets::range_slider(ui, &mut t.start, &mut t.end, duration, 0.5);
         // The player follows whichever handle moved: the start handle shows the
         // first picture of the selection, the end handle its last.
-        #[cfg(windows)]
         if let Some(pl) = t.player.as_mut() {
             let (s, e) = (t.start, t.end);
             if (s - s0).abs() > f64::EPSILON {
@@ -190,7 +177,7 @@ pub fn view(app: &mut ScApp, ui: &mut Ui, path: &Path) {
             match t.mode {
                 SaveMode::Copy => "Keeps the original and adds a trimmed copy.",
                 SaveMode::Replace => {
-                    "Keeps only the trimmed version. The original goes to the Recycle Bin, so you can still get it back."
+                    "Keeps only the trimmed version. The original goes to the Trash, so you can still get it back."
                 }
             },
         );
@@ -284,13 +271,13 @@ fn export_trim(app: &mut ScApp, original: &Path) {
         return;
     }
 
-    // Replace: the original goes to the Recycle Bin and the trimmed clip takes
+    // Replace: the original goes to the Trash and the trimmed clip takes
     // its name, so its bookmarks, note and place in the list carry over.
     app.trim.stop_player();
     if !crate::screens::gallery::delete(original) {
         let _ = std::fs::remove_file(&new_path);
         app.toast(
-            "Couldn’t move the original to the Recycle Bin, so nothing was changed",
+            "Couldn’t move the original to the Trash, so nothing was changed",
             ToastKind::Error,
         );
         return;
@@ -309,7 +296,7 @@ fn export_trim(app: &mut ScApp, original: &Path) {
     app.gallery.rescan();
     app.trim.path = PathBuf::new();
     app.toast(
-        format!("Trimmed to {secs:.1} s. The original is in the Recycle Bin"),
+        format!("Trimmed to {secs:.1} s. The original is in the Trash"),
         ToastKind::Ok,
     );
     app.goto(Screen::Gallery);

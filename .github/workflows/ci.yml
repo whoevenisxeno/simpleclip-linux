@@ -11,54 +11,20 @@ env:
 
 jobs:
   build-test:
+    # ffmpeg-next has to match the FFmpeg major version, so build where FFmpeg is current.
     runs-on: ubuntu-latest
+    container: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Install FFmpeg and PipeWire dev libs
+      - name: Install toolchain and libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libavdevice-dev libswscale-dev libswresample-dev libva-dev \
-            libpipewire-0.3-dev libclang-dev pkg-config clang
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          pacman -Syu --noconfirm --needed base-devel git rust clang pkgconf ffmpeg libpipewire alsa-lib libva libxkbcommon wayland libglvnd
+      - uses: actions/checkout@v4
       - name: Format
         run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: Build
-        run: cargo build --workspace
-      - name: Test
-        run: cargo test --workspace
-
-  windows:
-    runs-on: windows-latest
-    env:
-      LIBCLANG_PATH: C:\Program Files\LLVM\bin
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install FFmpeg (shared dev build)
-        shell: pwsh
-        run: |
-          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
-          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip" -OutFile $zip
-          Expand-Archive $zip "$env:RUNNER_TEMP\ffmpeg-x"
-          $dir = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-x" -Directory | Select-Object -First 1).FullName
-          "FFMPEG_DIR=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          "$dir\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
-      - name: Build release
-        run: cargo build --release --workspace
 
   deny:
     runs-on: ubuntu-latest

@@ -1,27 +1,18 @@
-// Release builds on Windows are GUI-subsystem apps so the daemon starts at login
-// without flashing a console window; logs go to a file (or to the parent
-// terminal with --foreground).
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-
+mod actions;
 mod audio_mix;
-#[cfg(windows)]
 mod discord;
-#[cfg(windows)]
 mod games;
-#[cfg(target_os = "linux")]
-mod hypr;
+mod hotkeys;
+mod lin;
 mod naming;
 mod notify;
-#[cfg(any(target_os = "linux", windows))]
 mod pipeline;
-#[cfg(windows)]
 mod popup;
 mod reload;
 mod server;
 mod state;
 mod thumbs;
-#[cfg(windows)]
-mod win;
+mod tray;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -50,10 +41,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let _log_guard = init_logging(args.verbose, args.foreground);
 
-    #[cfg(windows)]
-    win::init_dpi();
-    #[cfg(windows)]
-    if !win::acquire_single_instance() {
+    if !lin::acquire_single_instance() {
         tracing::warn!("scd is already running; exiting");
         return Ok(());
     }
@@ -62,9 +50,8 @@ fn main() -> Result<()> {
         Some(p) => p,
         None => Config::default_path().context("resolving config path")?,
     };
-    let config = load_or_create(&config_path)?;
+    let config = Config::load_or_recover(&config_path);
 
-    #[cfg(windows)]
     popup::configure(&config.general);
     let daemon = Daemon::new(config);
     reload::spawn_watcher(config_path, daemon.clone());
@@ -73,78 +60,130 @@ fn main() -> Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "scd starting");
 
     // Start capture off-thread so the IPC server is reachable immediately (the
-    // portal consent dialog can take a while to be answered).
+    // portal share dialog can take a while to be answered the first time).
     {
         let d = daemon.clone();
         std::thread::spawn(move || {
-            // On Windows a failure is usually transient (no display yet at
-            // login, a GPU driver restart), so keep trying instead of giving up.
-            #[cfg(windows)]
-            {
-                let mut wait = 5;
-                while !d.start_capture() {
-                    std::thread::sleep(std::time::Duration::from_secs(wait));
-                    wait = (wait * 2).min(60);
-                }
+            // A failure is usually transient (no display yet at login, the
+            // portal still starting), so keep trying instead of giving up.
+            let mut wait = 5;
+            while !d.start_capture() {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                wait = (wait * 2).min(60);
             }
-            #[cfg(not(windows))]
-            d.start_capture();
         });
     }
 
-    // Keep the compositor's save-hotkey bind in sync with config (no elevated
-    // permissions needed; SimpleClip owns and reloads its own Hyprland snippet).
-    #[cfg(target_os = "linux")]
-    hypr::sync_hotkey(&daemon.config.read().unwrap().hotkeys.save);
+    // Keep the XDG autostart entry in step with the setting (on by default), so
+    // the replay buffer is always running in the background after login.
+    lin::set_autostart(daemon.config.read().unwrap().general.autostart);
+    hotkeys::spawn(daemon.clone());
+    discord::spawn(daemon.clone());
+    let server_daemon = daemon.clone();
+    std::thread::Builder::new()
+        .name("sc-ipc".into())
+        .spawn(move || {
+            if let Err(e) = server::serve(server_daemon) {
+                tracing::error!(error = format!("{e:#}"), "IPC server failed");
+                std::process::exit(1);
+            }
+        })
+        .context("ipc thread")?;
+    announce_startup(daemon.clone());
+    // The tray owns the main thread until the user quits.
+    tray::run(daemon);
+    tracing::info!("scd quitting");
+    Ok(())
+}
 
-    #[cfg(windows)]
-    {
-        // Keep the Windows startup entry in step with the setting (on by default),
-        // so the replay buffer is always running in the background after sign-in.
-        win::set_autostart(daemon.config.read().unwrap().general.autostart);
-        win::spawn_hotkey(daemon.clone());
-        discord::spawn(daemon.clone());
-        let server_daemon = daemon.clone();
-        std::thread::Builder::new()
-            .name("sc-ipc".into())
-            .spawn(move || {
-                if let Err(e) = server::serve(server_daemon) {
-                    tracing::error!(error = format!("{e:#}"), "IPC server failed");
-                    std::process::exit(1);
+/// A card shortly after start-up: SimpleClip is running in the background, and
+/// whether a newer version is out. Waits a little for the network at login.
+fn announce_startup(daemon: Daemon) {
+    std::thread::Builder::new()
+        .name("sc-startup-card".into())
+        .spawn(move || {
+            let (notify_on, check, hotkey, secs) = {
+                let c = daemon.config.read().unwrap();
+                (
+                    c.general.notify,
+                    c.general.update_check,
+                    c.hotkeys.save.clone(),
+                    c.buffer.replay_duration_secs,
+                )
+            };
+            if !notify_on {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let mut lines = vec![format!("{hotkey} saves the last {secs}s")];
+            if check {
+                let current = env!("CARGO_PKG_VERSION");
+                let mut result = Err(String::new());
+                for attempt in 0..4 {
+                    result = sc_core::update::fetch_latest(current);
+                    if result.is_ok() {
+                        break;
+                    }
+                    if attempt < 3 {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                    }
                 }
-            })
-            .context("ipc thread")?;
-        win::announce_startup(daemon.clone());
-        // The tray owns the main thread's message loop until the user quits.
-        win::run_tray(daemon);
-        tracing::info!("scd quitting");
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    server::serve(daemon)
+                lines.push(match result {
+                    Ok(Some(r)) => format!("Update {} is available. Open SimpleClip.", r.version),
+                    Ok(None) => format!("You are up to date ({current})"),
+                    Err(_) => "Couldn't check for updates".to_string(),
+                });
+            }
+            popup::show(popup::Popup {
+                kind: popup::Kind::Info,
+                compact: false,
+                title: "SimpleClip is running".into(),
+                lines,
+            });
+        })
+        .ok();
 }
 
-fn load_or_create(path: &std::path::Path) -> Result<Config> {
-    Ok(Config::load_or_recover(path))
-}
-
-#[cfg(not(windows))]
-fn init_logging(verbose: bool, _foreground: bool) -> Option<()> {
-    use tracing_subscriber::EnvFilter;
+/// Logging goes to stderr (journald when run as a service) and, so a session
+/// started from autostart leaves a trace, to a rolling file under
+/// `~/.local/share/SimpleClip/logs`. The returned guard must outlive `main` so
+/// buffered lines are flushed.
+fn init_logging(
+    verbose: bool,
+    foreground: bool,
+) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::{fmt, EnvFilter};
     let level = if verbose { "debug" } else { "info" };
     let filter = EnvFilter::try_from_env("SC_LOG").unwrap_or_else(|_| EnvFilter::new(level));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+
+    let dir = directories::ProjectDirs::from("", "", "SimpleClip")
+        .map(|d| d.data_local_dir().join("logs"))
+        .unwrap_or_else(|| PathBuf::from("."));
+    prune_logs(&dir, 7);
+    let appender = tracing_appender::rolling::daily(dir, "scd.log");
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    let file = fmt::layer()
         .with_target(false)
+        .with_ansi(false)
+        .with_writer(writer);
+    // Without --foreground there may be no terminal at all; log to the file only.
+    let stderr = foreground.then(|| fmt::layer().with_target(false));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(file)
+        .with(stderr)
         .init();
-    None
+
+    // A background process otherwise dies silently; leave a trace in the log.
+    std::panic::set_hook(Box::new(|info| {
+        tracing::error!("panic: {info}");
+    }));
+    Some(guard)
 }
 
-/// Windows logging: to the parent terminal with `--foreground`, otherwise to a
-/// rolling file under `%LOCALAPPDATA%\SimpleClip\logs`. The returned guard must
-/// outlive `main` so buffered lines are flushed.
 /// Keep only the newest `keep` daily log files so logs never pile up.
-#[cfg(windows)]
 fn prune_logs(dir: &std::path::Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -164,46 +203,4 @@ fn prune_logs(dir: &std::path::Path, keep: usize) {
     for p in logs.into_iter().take(drop) {
         let _ = std::fs::remove_file(p);
     }
-}
-
-#[cfg(windows)]
-fn init_logging(
-    verbose: bool,
-    foreground: bool,
-) -> Option<tracing_appender::non_blocking::WorkerGuard> {
-    use tracing_subscriber::EnvFilter;
-    let level = if verbose { "debug" } else { "info" };
-    let filter = EnvFilter::try_from_env("SC_LOG").unwrap_or_else(|_| EnvFilter::new(level));
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_ansi(false);
-
-    let console = if foreground {
-        win::attach_parent_console()
-    } else {
-        None
-    };
-    let guard = match console {
-        Some(console) => {
-            builder.with_writer(std::sync::Mutex::new(console)).init();
-            None
-        }
-        None => {
-            let dir = directories::ProjectDirs::from("", "", "SimpleClip")
-                .map(|d| d.data_local_dir().join("logs"))
-                .unwrap_or_else(|| PathBuf::from("."));
-            prune_logs(&dir, 7);
-            let appender = tracing_appender::rolling::daily(dir, "scd.log");
-            let (writer, guard) = tracing_appender::non_blocking(appender);
-            builder.with_writer(writer).init();
-            Some(guard)
-        }
-    };
-
-    // A windowless process otherwise dies silently; leave a trace in the log.
-    std::panic::set_hook(Box::new(|info| {
-        tracing::error!("panic: {info}");
-    }));
-    guard
 }

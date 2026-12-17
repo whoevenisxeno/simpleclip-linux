@@ -3,7 +3,6 @@
 //!   cargo run -p sc-capture --example record_screen -- /tmp/screen.mp4 5
 //! (second arg = seconds to record). Verify with: ffprobe /tmp/screen.mp4
 
-#[cfg(target_os = "linux")]
 fn main() {
     use std::time::{Duration, Instant};
 
@@ -16,7 +15,6 @@ fn main() {
         tx,
         None,
         &sc_capture::Options {
-            monitor_id: String::new(),
             show_cursor: true,
             fps: 60,
             desktop_audio: false,
@@ -51,9 +49,4 @@ fn main() {
     drop(cap);
     rec.finish().expect("finish");
     println!("recorded {n} frames to {path}");
-}
-
-#[cfg(not(target_os = "linux"))]
-fn main() {
-    eprintln!("record_screen is Linux-only");
 }

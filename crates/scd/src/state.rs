@@ -5,10 +5,7 @@ use sc_core::ipc::StatusReport;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-#[cfg(any(target_os = "linux", windows))]
 type PipelineSlot = Option<crate::pipeline::Pipeline>;
-#[cfg(not(any(target_os = "linux", windows)))]
-type PipelineSlot = Option<()>;
 
 /// Shared daemon state. Config lives behind an RwLock so the hot-reload watcher
 /// can swap it without disturbing readers; the capture pipeline lives behind a
@@ -38,7 +35,6 @@ impl Daemon {
     }
 
     pub fn set_config(&self, config: Config) {
-        #[cfg(windows)]
         crate::popup::configure(&config.general);
         *self.config.write().unwrap() = config;
     }
@@ -54,10 +50,9 @@ impl Daemon {
                 || old.buffer != new.buffer
                 || old.encode != new.encode
         };
-        #[cfg(windows)]
-        crate::win::set_autostart(new.general.autostart);
+        crate::lin::set_autostart(new.general.autostart);
+        crate::hotkeys::sync(&new);
         // The volume sliders reach a running recorder directly, no restart.
-        #[cfg(any(target_os = "linux", windows))]
         if let Some(p) = self.pipeline.lock().unwrap().as_ref() {
             p.set_volumes(new.audio.desktop_volume, new.audio.mic_volume);
         }
@@ -74,29 +69,22 @@ impl Daemon {
 }
 
 impl Daemon {
-    /// Start the capture pipeline (pops the portal consent dialog on Linux).
+    /// Start the capture pipeline (pops the portal share dialog the first time).
     /// Returns whether capture is now running.
     pub fn start_capture(&self) -> bool {
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            let cfg = self.config.read().unwrap().clone();
-            match crate::pipeline::Pipeline::start(&cfg) {
-                Ok(p) => {
-                    *self.pipeline.lock().unwrap() = Some(p);
-                    self.set_state(CaptureState::Active);
-                    tracing::info!("capture pipeline started");
-                    true
-                }
-                Err(e) => {
-                    tracing::error!(error = format!("{e:#}"), "capture failed to start");
-                    false
-                }
+        let cfg = self.config.read().unwrap().clone();
+        match crate::pipeline::Pipeline::start(&cfg) {
+            Ok(p) => {
+                *self.pipeline.lock().unwrap() = Some(p);
+                self.set_state(CaptureState::Active);
+                tracing::info!("capture pipeline started");
+                true
             }
-        }
-        #[cfg(not(any(target_os = "linux", windows)))]
-        {
-            tracing::warn!("capture backend not implemented on this platform yet");
-            false
+            Err(e) => {
+                tracing::error!(error = format!("{e:#}"), "capture failed to start");
+                self.set_state(CaptureState::NeedsConsent);
+                false
+            }
         }
     }
 
@@ -108,85 +96,61 @@ impl Daemon {
 
     /// Write the last N seconds from the ring buffer to a file.
     pub fn save_clip(&self, last_secs: Option<u32>) -> Result<(PathBuf, f64), String> {
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            let guard = self.pipeline.lock().unwrap();
-            let p = guard.as_ref().ok_or("capture is not running")?;
-            let cfg = self.config.read().unwrap();
-            let secs = last_secs.unwrap_or(cfg.buffer.replay_duration_secs);
-            let app = crate::naming::foreground_app();
-            let path = crate::naming::clip_path(&cfg, app.as_deref());
-            let started = std::time::Instant::now();
-            let dur = p.save(secs, &path).map_err(|e| format!("{e:#}"))?;
-            #[cfg(windows)]
-            crate::notify::clip_saved(
-                &crate::notify::SavedClip {
-                    path: &path,
-                    secs: dur,
-                    app: app.as_deref(),
-                    encoder: p.encoder,
-                    width: p.width,
-                    height: p.height,
-                    fps: cfg.capture.target_fps,
-                    took: started.elapsed(),
-                },
-                &cfg,
-            );
-            #[cfg(not(windows))]
-            {
-                let _ = started;
-                crate::notify::clip_saved(&path, dur, &cfg);
-            }
-            Ok((path, dur))
-        }
-        #[cfg(not(any(target_os = "linux", windows)))]
-        {
-            let _ = last_secs;
-            Err("capture backend not implemented on this platform yet".into())
-        }
+        let guard = self.pipeline.lock().unwrap();
+        let p = guard.as_ref().ok_or("capture is not running")?;
+        let cfg = self.config.read().unwrap();
+        let secs = last_secs.unwrap_or(cfg.buffer.replay_duration_secs);
+        let app = crate::naming::foreground_app();
+        let path = crate::naming::clip_path(&cfg, app.as_deref());
+        let started = std::time::Instant::now();
+        let dur = p.save(secs, &path).map_err(|e| format!("{e:#}"))?;
+        crate::notify::clip_saved(
+            &crate::notify::SavedClip {
+                path: &path,
+                secs: dur,
+                app: app.as_deref(),
+                encoder: p.encoder,
+                width: p.width,
+                height: p.height,
+                fps: cfg.capture.target_fps,
+                took: started.elapsed(),
+            },
+            &cfg,
+        );
+        Ok((path, dur))
     }
 
     /// Save the current frame as a PNG next to the clips.
     pub fn screenshot(&self) -> Result<PathBuf, String> {
-        #[cfg(windows)]
-        {
-            let guard = self.pipeline.lock().unwrap();
-            let p = guard.as_ref().ok_or("capture is not running")?;
-            let cfg = self.config.read().unwrap();
-            let app = crate::naming::foreground_app();
-            let path = crate::naming::screenshot_path(&cfg, app.as_deref());
-            p.screenshot(&path).map_err(|e| format!("{e:#}"))?;
-            crate::notify::screenshot_saved(&path, p.width, p.height, &cfg);
-            Ok(path)
-        }
-        #[cfg(not(windows))]
-        Err("screenshots aren't supported on this platform yet".into())
+        let guard = self.pipeline.lock().unwrap();
+        let p = guard.as_ref().ok_or("capture is not running")?;
+        let cfg = self.config.read().unwrap();
+        let app = crate::naming::foreground_app();
+        let path = crate::naming::screenshot_path(&cfg, app.as_deref());
+        p.screenshot(&path).map_err(|e| format!("{e:#}"))?;
+        crate::notify::screenshot_saved(&path, p.width, p.height, &cfg);
+        Ok(path)
     }
 
     /// Pause or resume feeding the replay buffer. Capture itself keeps running so
     /// resuming is instant.
     pub fn set_paused(&self, paused: bool) {
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            // Take the pipeline lock and release it before touching `status`:
-            // status_report locks them in the opposite order.
-            let applied = match self.pipeline.lock().unwrap().as_ref() {
-                Some(p) => {
-                    p.set_paused(paused);
-                    true
-                }
-                None => false,
-            };
-            if applied {
-                self.set_state(if paused {
-                    CaptureState::Paused
-                } else {
-                    CaptureState::Active
-                });
+        // Take the pipeline lock and release it before touching `status`:
+        // status_report locks them in the opposite order.
+        let applied = match self.pipeline.lock().unwrap().as_ref() {
+            Some(p) => {
+                p.set_paused(paused);
+                true
             }
+            None => false,
+        };
+        if applied {
+            self.set_state(if paused {
+                CaptureState::Paused
+            } else {
+                CaptureState::Active
+            });
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let _ = paused;
     }
 
     pub fn capture_state(&self) -> CaptureState {
@@ -218,7 +182,6 @@ impl Daemon {
         Option<EncoderKind>,
         Option<sc_core::capture::MonitorInfo>,
     ) {
-        #[cfg(any(target_os = "linux", windows))]
         if let Some(p) = self.pipeline.lock().unwrap().as_ref() {
             let mon = sc_core::capture::MonitorInfo {
                 id: "captured".into(),

@@ -1,15 +1,16 @@
 //! Discord Rich Presence: shows the game you are in and how long you have been
 //! clipping on your Discord profile.
 //!
-//! It talks to the Discord app running on this PC through its local named pipe
-//! (`\\.\pipe\discord-ipc-N`), the same way games do. Nothing is sent from here
+//! It talks to the Discord app running on this PC through its local socket
+//! (`$XDG_RUNTIME_DIR/discord-ipc-N`), the same way games do. Nothing is sent from here
 //! over the network; the Discord app shows what it is told. If Discord is not
 //! running the thread just keeps checking quietly.
 
 use crate::state::Daemon;
 use sc_core::capture::CaptureState;
-use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The Discord application this presence belongs to (its name is what Discord
@@ -18,7 +19,7 @@ const APP_ID: &str = "1562536909262164019";
 
 /// The button on the status: Discord allows 32 characters of label.
 const BUTTON_LABEL: &str = "Get SimpleClip";
-const REPO_URL: &str = "https://github.com/whoevenisxeno/simpleclip-windows";
+const REPO_URL: &str = "https://github.com/whoevenisxeno/simpleclip-linux";
 
 /// Discord drops presence updates that come faster than this.
 const MIN_GAP: Duration = Duration::from_secs(15);
@@ -32,7 +33,7 @@ const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;
 const OP_CLOSE: u32 = 2;
 
-/// One packet on the pipe: opcode, length, then JSON.
+/// One packet on the socket: opcode, length, then JSON.
 fn encode(op: u32, json: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + json.len());
     out.extend_from_slice(&op.to_le_bytes());
@@ -72,18 +73,34 @@ fn activity_message(presence: Option<&Presence>, pid: u32, nonce: u64) -> String
 
 /// An open connection to the Discord app.
 struct Conn {
-    pipe: File,
+    pipe: UnixStream,
     nonce: u64,
 }
 
+/// Where Discord may keep its socket: the plain install, Flatpak and Snap.
+fn socket_paths(n: u32) -> Vec<PathBuf> {
+    let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    vec![
+        rt.join(format!("discord-ipc-{n}")),
+        rt.join(format!("app/com.discordapp.Discord/discord-ipc-{n}")),
+        rt.join(format!("snap.discord/discord-ipc-{n}")),
+    ]
+}
+
 impl Conn {
-    /// Find the running Discord app and say hello. Discord may be on any of ten pipes.
+    /// Find the running Discord app and say hello. Discord may be on any of ten sockets.
     fn open() -> Option<Self> {
         for n in 0..10 {
-            let path = format!(r"\\.\pipe\discord-ipc-{n}");
-            let Ok(pipe) = OpenOptions::new().read(true).write(true).open(path) else {
+            let Some(pipe) = socket_paths(n)
+                .into_iter()
+                .find_map(|p| UnixStream::connect(p).ok())
+            else {
                 continue;
             };
+            let _ = pipe.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = pipe.set_write_timeout(Some(Duration::from_secs(5)));
             let mut conn = Conn { pipe, nonce: 0 };
             let hello = serde_json::json!({ "v": 1, "client_id": APP_ID }).to_string();
             // Discord answers with a READY event; anything else (a bad app id, a
@@ -188,8 +205,7 @@ fn run(daemon: Daemon) {
         // Only a real game counts; the browser, the desktop and every other
         // program show nothing at all.
         let seen = if enabled && clipping {
-            crate::win::foreground_exe()
-                .and_then(|exe| crate::games::detect(&exe, crate::win::exclusive_fullscreen()))
+            crate::lin::foreground().and_then(|fg| crate::games::detect(&fg))
         } else {
             None
         };

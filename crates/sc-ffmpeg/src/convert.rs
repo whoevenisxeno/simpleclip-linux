@@ -55,8 +55,7 @@ impl Bgra2Nv12 {
         }
         // swscale converts RGB->YUV with BT.601 coefficients by default, but HD
         // players assume BT.709 for untagged video and the encoder is tagged
-        // BT.709 on Windows: convert with 709 or colours come out slightly off.
-        #[cfg(windows)]
+        // BT.709: convert with 709 or colours come out slightly off.
         unsafe {
             // libswscale/swscale.h `#define SWS_CS_ITU709 1`
             let coeffs = ffi::sws_getCoefficients(1);
