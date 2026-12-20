@@ -499,9 +499,7 @@ fn hero(app: &mut ScApp, ui: &mut Ui, s: &StatusReport, paused: bool) {
                     .clicked()
                     {
                         // The desktop's own share dialog answers, not this request.
-                        std::thread::spawn(|| {
-                            let _ = crate::daemon::request(Request::ChooseScreen);
-                        });
+                        crate::app::ask_in_dialog(&mut app.cfg);
                     }
                     return;
                 }
@@ -639,11 +637,14 @@ fn specs(app: &ScApp, ui: &mut Ui, s: &StatusReport) {
         (
             "Quality",
             match app.cfg.encode.codec {
-                sc_core::encode::Codec::Hevc => format!(
-                    "{:.1} Mbps HEVC",
-                    app.cfg.encode.video_kbps() as f32 / 1000.0
+                sc_core::encode::Codec::H264 => {
+                    format!("{} Mbps", app.cfg.encode.bitrate_kbps / 1000)
+                }
+                codec => format!(
+                    "{:.1} Mbps {}",
+                    app.cfg.encode.video_kbps() as f32 / 1000.0,
+                    codec.label()
                 ),
-                _ => format!("{} Mbps", app.cfg.encode.bitrate_kbps / 1000),
             },
         ),
     ];

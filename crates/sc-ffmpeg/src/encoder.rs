@@ -580,12 +580,17 @@ impl Encoder {
 mod tests {
     use super::*;
 
-    /// H.265 runs on the graphics card or not at all, so a machine without one
-    /// that can encode it (CI) skips this.
+    /// HEVC and AV1 run on the graphics card or not at all, so a machine without
+    /// one that can encode them (CI) skips this.
     #[test]
-    fn hevc_encodes_on_the_graphics_card_when_there_is_one() {
+    fn newer_formats_encode_on_the_graphics_card_when_there_is_one() {
+        encodes_on_the_card(Codec::Hevc);
+        encodes_on_the_card(Codec::Av1);
+    }
+
+    fn encodes_on_the_card(codec: Codec) {
         let want = Wanted {
-            codec: Codec::Hevc,
+            codec,
             width: 320,
             height: 240,
             fps: 30,
@@ -598,7 +603,7 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         assert_ne!(enc.kind(), EncoderKind::Software);
-        eprintln!("hevc on {}", enc.name());
+        eprintln!("{codec:?} on {}", enc.name());
         let (w, h) = (320usize, 240usize);
         let mut packets = Vec::new();
         for i in 0..30i64 {

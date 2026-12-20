@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex};
 /// Where the portal's restore token lives, so the share dialog appears once
 /// instead of at every launch.
 pub fn token_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "SimpleClip")
-        .map(|d| d.data_local_dir().join("screencast-token"))
+    sc_core::paths::dirs().map(|d| d.data_local_dir().join("screencast-token"))
 }
 
 fn load_token() -> Option<String> {
@@ -26,11 +25,15 @@ fn save_token(token: &str) {
     }
 }
 
-/// Forget the remembered screen, so the next start asks again.
+/// Forget the remembered screen, so the next start asks again. The empty file
+/// that stays says the share dialog is wanted (see `Backend::choose`).
 pub fn forget_token() {
-    if let Some(p) = token_path() {
-        let _ = std::fs::remove_file(p);
-    }
+    save_token("");
+}
+
+/// Whether the share dialog was used to pick a screen, or asked for.
+pub fn dialog_chosen() -> bool {
+    token_path().is_some_and(|p| p.exists())
 }
 
 pub async fn run(

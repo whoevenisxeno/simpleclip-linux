@@ -7,8 +7,8 @@ use sc_core::audio::AudioDevice;
 use sc_core::capture::MonitorInfo;
 use std::process::Command;
 
-/// The monitors, primary first. On Wayland the recorded screen is still picked
-/// in the portal's dialog; the list is shown so people know what they have.
+/// The monitors, primary first. Where the compositor has no screencopy the
+/// recorded one is picked in the portal's dialog, and this only informs.
 pub fn list_monitors() -> Result<Vec<MonitorInfo>> {
     let mut list = match crate::Backend::detect() {
         crate::Backend::X11 => crate::x11::monitors()?
@@ -24,7 +24,7 @@ pub fn list_monitors() -> Result<Vec<MonitorInfo>> {
                 y: a.y.into(),
             })
             .collect(),
-        crate::Backend::Portal => wl::outputs().unwrap_or_default(),
+        crate::Backend::Portal | crate::Backend::Screencopy => wl::outputs().unwrap_or_default(),
     };
     list.sort_by_key(|m| !m.primary);
     Ok(list)

@@ -1,6 +1,8 @@
 //! Desktop glue for Linux: single instance, what is in front, autostart, the
 //! sounds, update cards, and bringing the app window up.
 
+pub use crate::front::{foreground, Foreground};
+
 use crate::state::Daemon;
 use sc_core::config::GeneralSettings;
 use std::path::{Path, PathBuf};
@@ -33,79 +35,6 @@ pub fn acquire_single_instance() -> bool {
         std::mem::forget(file); // held until exit
     }
     locked
-}
-
-/// The program in front: its window class, its executable when it can be
-/// found, and whether it fills the screen.
-#[derive(Clone, Debug, Default)]
-pub struct Foreground {
-    pub class: String,
-    pub pid: Option<u32>,
-    pub exe: Option<PathBuf>,
-    pub fullscreen: bool,
-}
-
-fn exe_of(pid: i64) -> Option<PathBuf> {
-    (pid > 0)
-        .then(|| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
-        .flatten()
-}
-
-fn run_json(cmd: &str, args: &[&str]) -> Option<serde_json::Value> {
-    let out = Command::new(cmd)
-        .args(args)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| serde_json::from_slice(&out.stdout).ok())
-        .flatten()
-}
-
-/// What is in front right now. Wayland has no portable way to ask, so this
-/// speaks Hyprland and sway; elsewhere it is `None` and clips are simply not
-/// named after a game.
-pub fn foreground() -> Option<Foreground> {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        let v = run_json("hyprctl", &["activewindow", "-j"])?;
-        let class = v["class"].as_str().filter(|c| !c.is_empty())?.to_string();
-        let pid = v["pid"].as_i64().unwrap_or(0);
-        return Some(Foreground {
-            class,
-            pid: u32::try_from(pid).ok().filter(|p| *p > 0),
-            exe: exe_of(pid),
-            // 0 = tiled/floating, 1 = maximized, 2 = fullscreen.
-            fullscreen: v["fullscreen"].as_i64().unwrap_or(0) >= 2,
-        });
-    }
-    if std::env::var_os("SWAYSOCK").is_some() {
-        fn focused(n: &serde_json::Value) -> Option<&serde_json::Value> {
-            if n["focused"].as_bool() == Some(true) && n["pid"].as_i64().is_some() {
-                return Some(n);
-            }
-            ["nodes", "floating_nodes"]
-                .iter()
-                .filter_map(|k| n[*k].as_array())
-                .flatten()
-                .find_map(focused)
-        }
-        let tree = run_json("swaymsg", &["-t", "get_tree"])?;
-        let n = focused(&tree)?;
-        let class = n["app_id"]
-            .as_str()
-            .or_else(|| n["window_properties"]["class"].as_str())
-            .filter(|c| !c.is_empty())?
-            .to_string();
-        let pid = n["pid"].as_i64().unwrap_or(0);
-        return Some(Foreground {
-            class,
-            pid: u32::try_from(pid).ok().filter(|p| *p > 0),
-            exe: exe_of(pid),
-            fullscreen: n["fullscreen_mode"].as_i64().unwrap_or(0) > 0,
-        });
-    }
-    None
 }
 
 /// The program that is really the game. Under Wine or Proton the process is
@@ -239,55 +168,12 @@ pub fn sibling(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// The app window's Wayland app id / X11 class.
-const GUI_CLASS: &str = "simpleclip";
-
-/// Bring the SimpleClip window up (a new window if none is open). Returns
-/// false if it could not be started.
+/// Bring the SimpleClip window up (a new window if none is open), or on
+/// Hyprland put it away if it is in front. Returns false if it could not be
+/// started.
 pub fn open_gui() -> bool {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        let class_re = format!("class:^({GUI_CLASS})$");
-        if let Some(clients) = run_json("hyprctl", &["clients", "-j"]) {
-            let ours = clients
-                .as_array()
-                .and_then(|a| a.iter().find(|c| c["class"].as_str() == Some(GUI_CLASS)));
-            if let Some(win) = ours {
-                let focused = run_json("hyprctl", &["activewindow", "-j"])
-                    .is_some_and(|a| a["class"].as_str() == Some(GUI_CLASS));
-                let on_special = win["workspace"]["name"]
-                    .as_str()
-                    .is_some_and(|n| n.starts_with("special:"));
-                // Already in front: pressing the shortcut again tucks it away.
-                if focused && !on_special {
-                    let _ = Command::new("hyprctl")
-                        .args([
-                            "dispatch",
-                            "movetoworkspacesilent",
-                            &format!("special:simpleclip,{class_re}"),
-                        ])
-                        .status();
-                } else if on_special {
-                    let ws = run_json("hyprctl", &["activeworkspace", "-j"])
-                        .and_then(|w| w["id"].as_i64())
-                        .unwrap_or(1);
-                    let _ = Command::new("hyprctl")
-                        .args([
-                            "dispatch",
-                            "movetoworkspacesilent",
-                            &format!("{ws},{class_re}"),
-                        ])
-                        .status();
-                    let _ = Command::new("hyprctl")
-                        .args(["dispatch", "focuswindow", &class_re])
-                        .status();
-                } else {
-                    let _ = Command::new("hyprctl")
-                        .args(["dispatch", "focuswindow", &class_re])
-                        .status();
-                }
-                return true;
-            }
-        }
+    if crate::hypr::running() && crate::hypr::toggle_window() {
+        return true;
     }
     Command::new(sibling("sc-gui"))
         .stdin(Stdio::null())

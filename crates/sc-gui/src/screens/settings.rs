@@ -410,9 +410,10 @@ fn choice_labeled(
 fn recording(app: &mut ScApp, ui: &mut Ui) {
     let p = pal_ui(ui);
     section(ui, Some("Recording"), |s| {
-        // On X11 SimpleClip records the screen picked here. On Wayland the
-        // desktop's own share dialog picks it (the Screen row below).
-        if !sc_core::desktop::Session::detect().wayland && !app.devices.monitors.is_empty() {
+        // Some Wayland desktops only let their own share dialog pick (the row
+        // below).
+        let picker = crate::app::picks_screens();
+        if picker && !app.devices.monitors.is_empty() {
             s.full("display monitor screen record preview", |ui| {
                 ui.label(RichText::new("Display").size(14.0).color(p.text));
                 ui.label(
@@ -426,14 +427,15 @@ fn recording(app: &mut ScApp, ui: &mut Ui) {
         }
         if sc_core::desktop::Session::detect().wayland {
             s.row(
-                "Screen",
-                Some("Which screen or window to record (asked once, then remembered)"),
+                if picker { "Share dialog" } else { "Screen" },
+                Some(if picker {
+                    "Record a single window instead, picked in your desktop\u{2019}s own dialog"
+                } else {
+                    "Which screen or window to record (asked once, then remembered)"
+                }),
                 |ui| {
                     if widgets::quiet_button(ui, None, "Choose\u{2026}").clicked() {
-                        // The desktop's own share dialog opens; the choice is kept.
-                        std::thread::spawn(|| {
-                            let _ = crate::daemon::request(sc_core::ipc::Request::ChooseScreen);
-                        });
+                        crate::app::ask_in_dialog(&mut app.cfg);
                     }
                 },
             );
@@ -485,11 +487,16 @@ fn recording(app: &mut ScApp, ui: &mut Ui) {
         s.row("Show mouse cursor", None, |ui| {
             widgets::toggle(ui, &mut app.cfg.capture.show_cursor);
         });
-        let sees_games = sc_core::desktop::Session::detect().sees_front_window();
+        let session = sc_core::desktop::Session::detect();
+        let sees_games = session.sees_front_window();
         if sees_games {
             s.row(
                 "Record only while a game is open",
-                Some("Rests on the desktop. Alt-tabbing out of a game keeps it going"),
+                Some(if session.sees_every_window() {
+                    "Rests on the desktop. Alt-tabbing out of a game keeps it going"
+                } else {
+                    "Your desktop only shows games that run through XWayland, which is most Steam games. Others are not recorded"
+                }),
                 |ui| {
                     widgets::toggle(ui, &mut app.cfg.general.games_only);
                 },
@@ -668,16 +675,18 @@ fn quality(app: &mut ScApp, ui: &mut Ui) {
         {
             s.row(
                 "Video format",
-                Some(if app.cfg.encode.codec == Codec::Hevc {
-                    "About a third smaller. Some apps and browsers can\u{2019}t play it"
-                } else {
-                    "Plays everywhere"
+                Some(match app.cfg.encode.codec {
+                    Codec::H264 => "Plays everywhere",
+                    Codec::Hevc => "About a third smaller. Some apps and browsers can\u{2019}t play it",
+                    Codec::Av1 => {
+                        "Smallest. Needs a recent card (Radeon RX 7000, GeForce RTX 40, Intel Arc); others record H.264"
+                    }
                 }),
                 |ui| {
                     widgets::segmented(
                         ui,
                         &mut app.cfg.encode.codec,
-                        &[(Codec::H264, "H.264"), (Codec::Hevc, "HEVC")],
+                        &[Codec::H264, Codec::Hevc, Codec::Av1].map(|c| (c, c.label())),
                     );
                 },
             );

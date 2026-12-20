@@ -1,0 +1,41 @@
+# Maintainer: xeno <whoevenisxeno@users.noreply.github.com>
+pkgname=simpleclip
+pkgver=8.10.0
+pkgrel=1
+pkgdesc="Instant replay: saves the last seconds of your screen with one shortcut"
+arch=('x86_64')
+url="https://github.com/whoevenisxeno/simpleclip-linux"
+license=('MIT')
+depends=('alsa-lib' 'curl' 'ffmpeg' 'gcc-libs' 'glibc' 'hicolor-icon-theme'
+         'libglvnd' 'libpipewire' 'libpulse' 'libxkbcommon' 'mesa' 'wayland')
+makedepends=('clang' 'pkgconf' 'rust')
+optdepends=('libva-mesa-driver: recording on AMD cards'
+            'intel-media-driver: recording on Intel cards'
+            'nvidia-utils: recording on NVIDIA cards'
+            'xdg-desktop-portal: shortcuts, and recording on KDE and GNOME')
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "simpleclip-linux-$pkgver"
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "simpleclip-linux-$pkgver"
+  cargo build --frozen --release -p scd -p sc -p sc-gui
+}
+
+package() {
+  cd "simpleclip-linux-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" "${CARGO_TARGET_DIR:-target}"/release/{scd,sc,sc-gui}
+  install -Dm644 assets/icon-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/simpleclip.png"
+  install -Dm644 assets/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/simpleclip.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  sed 's|@BIN@|/usr/bin|g' packaging/simpleclip.desktop |
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/simpleclip.desktop"
+  sed 's|%h/.local/bin|/usr/bin|' packaging/systemd/simpleclip.service |
+    install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/simpleclip.service"
+}

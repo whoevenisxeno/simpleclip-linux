@@ -642,6 +642,12 @@ fn prepare_update(
     ctx: &egui::Context,
 ) -> Result<PathBuf, String> {
     let dir = install_dir().ok_or("couldn’t find the SimpleClip folder")?;
+    if dir.starts_with("/usr") {
+        return Err(
+            "this copy came from your package manager, so update it there (with your AUR helper, for example)"
+                .to_string(),
+        );
+    }
     let probe = dir.join(".update-write-test");
     if std::fs::write(&probe, b"x").is_err() {
         return Err(

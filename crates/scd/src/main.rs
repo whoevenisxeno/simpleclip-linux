@@ -2,9 +2,11 @@ mod actions;
 mod addons;
 mod audio_mix;
 mod discord;
+mod front;
 mod gamelist;
 mod games;
 mod hotkeys;
+mod hypr;
 mod idle;
 mod lin;
 mod naming;
@@ -75,7 +77,7 @@ fn main() -> Result<()> {
             // A failure is usually transient (no display yet at login, the
             // portal still starting), so keep trying instead of giving up.
             let mut wait = 5;
-            while !d.start_capture() {
+            while !d.capturing() && !d.start_capture() {
                 std::thread::sleep(std::time::Duration::from_secs(wait));
                 wait = (wait * 2).min(60);
             }
@@ -133,7 +135,7 @@ fn describe_machine(config: &Config) {
         detailed_log = config.general.debug_logging,
         "machine"
     );
-    for line in sc_capture::diag::graphics() {
+    for line in sc_capture::diag::graphics(&config.capture.monitor_id) {
         tracing::info!("{line}");
     }
     tracing::info!(

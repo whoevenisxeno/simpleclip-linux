@@ -135,7 +135,12 @@ fn main() -> Result<()> {
         Command::TestNotification => (Request::TestNotification, false),
     };
 
-    let resp = client::request(req)?;
+    let opening = matches!(req, Request::OpenWindow);
+    let resp = match client::request(req) {
+        // The app starts the recorder itself, so the shortcut works without one.
+        Err(_) if opening && open_app() => return Ok(()),
+        r => r?,
+    };
     match resp {
         Response::Status(s) if json => println!("{}", serde_json::to_string_pretty(&s)?),
         Response::Status(s) => print_status(&s),
@@ -195,4 +200,18 @@ fn print_status(s: &sc_core::ipc::StatusReport) {
     }
     println!("drift:     {:.1} ms", s.drift_ms);
     println!("daemon:    v{}", s.daemon_version);
+}
+
+/// Start the app installed beside this program (or on PATH).
+fn open_app() -> bool {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("sc-gui")))
+        .filter(|p| p.exists());
+    std::process::Command::new(beside.unwrap_or_else(|| "sc-gui".into()))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
 }

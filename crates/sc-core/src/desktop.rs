@@ -23,6 +23,8 @@ pub struct Session {
     pub wayland: bool,
     /// `XDG_CURRENT_DESKTOP`, for the log and the debug report.
     pub name: String,
+    /// There is an X server (XWayland, on a Wayland desktop) to ask.
+    pub x11_games: bool,
 }
 
 fn var(k: &str) -> Option<String> {
@@ -78,6 +80,7 @@ impl Session {
             } else {
                 current
             },
+            x11_games: get("DISPLAY").is_some(),
         }
     }
 
@@ -89,9 +92,18 @@ impl Session {
 
     /// Whether SimpleClip can ask which window is in front, which naming clips
     /// after the game, the Discord status and "record only while a game is
-    /// open" all need. Only Hyprland and sway say.
+    /// open" all need.
     pub fn sees_front_window(&self) -> bool {
-        matches!(self.desktop, Desktop::Hyprland | Desktop::Sway)
+        self.x11_games || self.sees_every_window()
+    }
+
+    /// Whether native Wayland windows are seen too. Elsewhere (GNOME, COSMIC)
+    /// only programs running through XWayland are, which is most games.
+    pub fn sees_every_window(&self) -> bool {
+        matches!(
+            self.desktop,
+            Desktop::Hyprland | Desktop::Sway | Desktop::Niri | Desktop::Kde | Desktop::X11
+        )
     }
 }
 
@@ -140,11 +152,15 @@ mod tests {
     }
 
     #[test]
-    fn only_hyprland_and_sway_say_what_is_in_front() {
+    fn who_says_what_is_in_front() {
         let w = ("WAYLAND_DISPLAY", "wayland-1");
         assert!(with(&[w, ("HYPRLAND_INSTANCE_SIGNATURE", "x")]).sees_front_window());
         assert!(with(&[w, ("SWAYSOCK", "/run/s")]).sees_front_window());
-        assert!(!with(&[w, ("XDG_CURRENT_DESKTOP", "KDE")]).sees_front_window());
-        assert!(!with(&[("DISPLAY", ":0")]).sees_front_window());
+        assert!(with(&[w, ("XDG_CURRENT_DESKTOP", "KDE")]).sees_every_window());
+        assert!(with(&[("DISPLAY", ":0")]).sees_every_window());
+        // GNOME shows only what runs through XWayland.
+        let gnome = with(&[w, ("DISPLAY", ":0"), ("XDG_CURRENT_DESKTOP", "GNOME")]);
+        assert!(gnome.sees_front_window() && !gnome.sees_every_window());
+        assert!(!with(&[w, ("XDG_CURRENT_DESKTOP", "GNOME")]).sees_front_window());
     }
 }

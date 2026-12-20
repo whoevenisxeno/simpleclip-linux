@@ -1,6 +1,8 @@
 //! Screen and audio capture on Linux.
 //!
-//! Video comes from one of two backends, picked by the session:
+//! Video comes from one of three backends, picked by the session:
+//! - wlr-screencopy (Hyprland, sway, niri and the like): one screen straight
+//!   from the compositor, picked in the app. No dialog.
 //! - Wayland (any compositor with a ScreenCast portal: Hyprland, niri, Sway,
 //!   KDE Plasma, GNOME, COSMIC, ...): the xdg-desktop-portal ScreenCast session
 //!   plus a PipeWire stream. The screen is chosen in the portal's dialog once
@@ -16,6 +18,7 @@ mod audio;
 pub mod diag;
 mod monitors;
 mod portal;
+mod screencopy;
 mod stream;
 mod x11;
 
@@ -24,6 +27,8 @@ mod dma;
 
 pub use monitors::{list_audio_devices, list_monitors};
 pub use portal::forget_token as forget_screen;
+pub use screencopy::{available as picks_screens, picture as screen_picture};
+pub use x11::{active_window, ActiveWindow};
 
 use sc_core::audio::{AudioBuffer, AudioRole};
 use sc_core::capture::{DmaFrame, FramePool, PixelFormat, VideoFrame};
@@ -45,14 +50,16 @@ pub enum Error {
     X11(String),
     #[error("capture ended before a format was negotiated")]
     NoFormat,
+    #[error("this screen can't be recorded directly")]
+    Unsuited,
     #[error("{0}")]
     Other(String),
 }
 
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Which monitor to record. Used by the X11 backend; on Wayland the portal
-    /// dialog decides.
+    /// Which monitor to record. Empty for the first one, or on Wayland the
+    /// one picked in the share dialog, if that was used.
     pub monitor_id: String,
     pub show_cursor: bool,
     /// Windows only (duplicating the screen for exclusive full screen games).
@@ -72,6 +79,7 @@ pub struct Options {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Portal,
+    Screencopy,
     X11,
 }
 
@@ -81,6 +89,7 @@ impl Backend {
         match std::env::var("SC_CAPTURE").as_deref() {
             Ok("x11") => return Self::X11,
             Ok("portal") => return Self::Portal,
+            Ok("screencopy") => return Self::Screencopy,
             _ => {}
         }
         if sc_core::desktop::Session::detect().wayland {
@@ -92,8 +101,25 @@ impl Backend {
         }
     }
 
+    /// The backend for recording `monitor_id`. On Wayland a screen picked in
+    /// the app is read directly where the compositor allows it. With none
+    /// picked, a choice made in the share dialog still holds.
+    pub fn choose(monitor_id: &str) -> Self {
+        match Self::detect() {
+            Self::Portal
+                if std::env::var_os("SC_CAPTURE").is_none()
+                    && (!monitor_id.is_empty() || !portal::dialog_chosen())
+                    && picks_screens() =>
+            {
+                Self::Screencopy
+            }
+            other => other,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Self::Screencopy => "wlr-screencopy",
             Self::Portal => "ScreenCast portal + PipeWire",
             Self::X11 => "X11 MIT-SHM",
         }
@@ -207,14 +233,27 @@ pub fn start(
     Ok(handle)
 }
 
-/// Starts capturing without choosing yet where the frames go. On Wayland this
-/// pops the portal's share dialog the first time (afterwards the remembered
-/// choice is reused), then blocks until the first frame fixes the picture size.
+/// Starts capturing without choosing yet where the frames go. With the portal
+/// this pops the share dialog the first time (afterwards the remembered choice
+/// is reused). Blocks until the first frame fixes the picture size.
 pub fn start_idle(
     audio: Option<crossbeam_channel::Sender<AudioBuffer>>,
     opts: &Options,
 ) -> Result<CaptureHandle> {
-    let backend = Backend::detect();
+    let backend = Backend::choose(&opts.monitor_id);
+    match start_with(backend, audio.clone(), opts) {
+        // The compositor can't hand this screen over directly (it is rotated,
+        // or in HDR): the share dialog can.
+        Err(Error::Unsuited) => start_with(Backend::Portal, audio, opts),
+        r => r,
+    }
+}
+
+fn start_with(
+    backend: Backend,
+    audio: Option<crossbeam_channel::Sender<AudioBuffer>>,
+    opts: &Options,
+) -> Result<CaptureHandle> {
     let slot = Arc::new(Mutex::new(Slot::default()));
     let stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = crossbeam_channel::bounded::<()>(1);
@@ -238,6 +277,24 @@ pub fn start_idle(
                 })
                 .map_err(|e| Error::Other(e.to_string()))?;
             (Some(stop_tx), t)
+        }
+        Backend::Screencopy => {
+            let (slot, stop) = (slot.clone(), stop.clone());
+            let want = screencopy::Wanted {
+                id: opts.monitor_id.clone(),
+                cursor: opts.show_cursor,
+                fps: opts.fps.clamp(1, 240),
+                dmabuf: opts.dmabuf,
+            };
+            let t = std::thread::Builder::new()
+                .name("sc-capture-video".into())
+                .spawn(move || {
+                    if let Err(e) = screencopy::run(want, slot, ready_tx, stop) {
+                        tracing::warn!(error = %e, "direct screen capture ended");
+                    }
+                })
+                .map_err(|e| Error::Other(e.to_string()))?;
+            (None, t)
         }
         Backend::X11 => {
             let (slot, stop) = (slot.clone(), stop.clone());
@@ -263,9 +320,19 @@ pub fn start_idle(
     };
 
     // The portal dialog waits for a person, so allow for that.
-    if ready_rx.recv_timeout(Duration::from_secs(120)).is_err() {
+    let patience = match backend {
+        Backend::Portal => 120,
+        // A screen that is asleep sends nothing; the caller tries again.
+        _ => 10,
+    };
+    if let Err(e) = ready_rx.recv_timeout(Duration::from_secs(patience)) {
         fail(&video_stop, video_thread);
-        return Err(Error::NoFormat);
+        return Err(match (backend, e) {
+            (Backend::Screencopy, crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                Error::Unsuited
+            }
+            _ => Error::NoFormat,
+        });
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     let (width, height) = loop {

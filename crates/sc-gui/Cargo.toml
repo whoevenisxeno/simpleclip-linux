@@ -25,6 +25,7 @@ png = "0.18.1"
 
 rfd = "0.17.2"
 sc-ffmpeg = { path = "../sc-ffmpeg" }
+sc-capture = { path = "../sc-capture" }
 rodio = { version = "0.20", default-features = false }
 trash = "5.2.9"
 wl-clipboard-rs = "0.9"

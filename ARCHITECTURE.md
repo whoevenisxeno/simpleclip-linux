@@ -24,7 +24,7 @@ not lose or corrupt the replay buffer.
 | Crate | Kind | Responsibility |
 |-------|------|----------------|
 | `sc-core` | lib | Shared contracts: config, IPC messages, the packet ring buffer, timestamps, shortcut names, the update check. No desktop code. |
-| `sc-capture` | lib | The screen (xdg-desktop-portal ScreenCast + PipeWire), desktop audio and the microphone (PipeWire streams), the frame pacer, device listing. |
+| `sc-capture` | lib | The screen (wlr-screencopy, or xdg-desktop-portal ScreenCast + PipeWire), desktop audio and the microphone (PipeWire streams), the frame pacer, device listing. |
 | `sc-ffmpeg` | lib | Encoders (VA-API, NVENC, libx264), AAC, the MP4 muxer, trim, compress, thumbnails and the preview player's decoder. FFmpeg through `ffmpeg-next`. |
 | `scd` | bin | The daemon: pipeline, IPC server, shortcuts, tray, save cards, Discord status, game detection. |
 | `sc` | bin | Command line client. One request, one reply. The compositor shortcuts call this. |
@@ -32,7 +32,9 @@ not lose or corrupt the replay buffer.
 
 ## The capture path
 
-1. The daemon asks the **ScreenCast portal** for a screen (the desktop's own dialog,
+0. Where the compositor has **wlr-screencopy**, the screen picked in the app is copied
+   straight into our own DMA-BUFs and steps 1 and the first half of 2 don't apply.
+1. Otherwise the daemon asks the **ScreenCast portal** for a screen (the desktop's own dialog,
    once; the **restore token** it returns is kept so later launches are silent).
 2. **PipeWire** delivers frames only when the picture changes. A **pacer** thread
    re-emits the latest frame at the target rate, so a still desktop still produces

@@ -15,7 +15,6 @@ use crate::state::Daemon;
 use futures_util::StreamExt;
 use sc_core::config::{Config, HotkeySettings};
 use sc_core::keys::Shortcut;
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// The three built-in shortcuts: (config name, `sc` subcommand, label).
@@ -74,7 +73,7 @@ fn bindings(hk: &HotkeySettings) -> Vec<Binding> {
 /// Start keeping the compositor's shortcuts in step with the config.
 pub fn spawn(daemon: Daemon) {
     sync(&daemon.config.read().unwrap());
-    if hypr_running() {
+    if crate::hypr::running() {
         return; // binds live in the compositor; nothing to listen for
     }
     std::thread::Builder::new()
@@ -93,39 +92,11 @@ pub fn spawn(daemon: Daemon) {
 /// Bring the compositor's binds in line with the config (called again on every
 /// config reload).
 pub fn sync(cfg: &Config) {
-    if hypr_running() {
-        sync_hyprland(&cfg.hotkeys, cfg.general.autostart);
+    if !crate::hypr::running() {
+        return;
     }
-}
-
-fn hypr_running() -> bool {
-    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
-}
-
-// ----------------------------------------------------------- Hyprland --
-
-fn hypr_dir() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|b| b.config_dir().join("hypr"))
-}
-
-/// The `sc` client next to this program (falling back to PATH).
-fn sc_binary() -> String {
-    crate::lin::sibling("sc").display().to_string()
-}
-
-fn sync_hyprland(hk: &HotkeySettings, autostart: bool) {
-    let sc = sc_binary();
-    let mut content =
-        String::from("# Managed by SimpleClip. Set the shortcuts in the app, not here.\n");
-    if autostart {
-        // A second daemon exits at once (it takes a lock), so this is safe even
-        // though the config is sourced again on every reload.
-        content.push_str(&format!(
-            "exec-once = {}\n",
-            crate::lin::sibling("scd").display()
-        ));
-    }
-    for b in bindings(hk) {
+    let mut binds = Vec::new();
+    for b in bindings(&cfg.hotkeys) {
         let Some(s) = Shortcut::parse(&b.spec) else {
             tracing::warn!(
                 shortcut = b.spec,
@@ -141,42 +112,13 @@ fn sync_hyprland(hk: &HotkeySettings, autostart: bool) {
             );
             continue;
         };
-        let key = sc_core::keys::keysym(&s.key).unwrap_or(s.key.clone());
-        content.push_str(&format!(
-            "bind = {}, {key}, exec, {sc} {}\n",
-            s.hypr_mods(),
-            b.command
-        ));
+        binds.push(crate::hypr::Bind {
+            mods: s.hypr_mods(),
+            keysym: sc_core::keys::keysym(&s.key).unwrap_or(s.key.clone()),
+            command: b.command,
+        });
     }
-
-    let Some(conf) = hypr_dir().map(|d| d.join("simpleclip.conf")) else {
-        return;
-    };
-    if std::fs::read_to_string(&conf).ok().as_deref() == Some(content.as_str()) {
-        return; // already up to date; don't reload the compositor needlessly
-    }
-    if let Some(parent) = conf.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if std::fs::write(&conf, &content).is_err() {
-        return;
-    }
-    ensure_sourced();
-    let _ = std::process::Command::new("hyprctl").arg("reload").spawn();
-    tracing::info!("Hyprland shortcuts synced");
-}
-
-fn ensure_sourced() {
-    let Some(dir) = hypr_dir() else { return };
-    let main = dir.join("hyprland.conf");
-    let Ok(text) = std::fs::read_to_string(&main) else {
-        return;
-    };
-    if text.contains("simpleclip.conf") {
-        return;
-    }
-    let line = "\n# SimpleClip shortcuts (managed)\nsource = ~/.config/hypr/simpleclip.conf\n";
-    let _ = std::fs::write(&main, format!("{text}{line}"));
+    crate::hypr::sync(binds, cfg.general.autostart);
 }
 
 // ------------------------------------------------------------- portal --

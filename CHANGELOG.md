@@ -2,6 +2,27 @@
 
 Versions: a big update raises the first number, a minor update the middle one, and a bug fix the last one.
 
+## 8.10.0
+
+### Added
+- Pick the screen to record inside the app, with live pictures of each, on Hyprland, sway, niri and other compositors with wlr-screencopy. No share dialog is needed there any more. A screen you already chose in the dialog stays, and the dialog is still there for recording a single window. KDE and GNOME keep their own dialog.
+- Game names, the Discord status and "Record only while a game is open" now work on KDE Plasma, niri and X11. On GNOME, COSMIC and others they work for games that run through XWayland, which is most Steam games.
+- AV1 recording, on cards that can encode it (Radeon RX 7000, GeForce RTX 40, Intel Arc and newer). On others H.264 is recorded, as with HEVC. Not yet tried on such a card.
+- On Hyprland the app opens floating, centred over your other windows, instead of tiled.
+- An Arch package (`packaging/aur`).
+
+### Changed
+- On Hyprland the open shortcut brings the app to the workspace you are on, and the same key puts it away again.
+
+### Fixed
+- The open shortcut on Hyprland set up with `hyprland.lua`: the window could not be shown or hidden, and shortcuts set in the app were never registered. Keys you bound by hand are left alone.
+- Shortcuts on keys that type accents (such as ` on US International) never fired on Hyprland.
+- The open shortcut also works when the recorder isn't running.
+- Picking another screen starts the recorder again when it had failed to start, for example after the share dialog was cancelled.
+- Games whose window has no class are named after their program instead of not being seen.
+- A test copy (`SC_HOME`) keeps its own share dialog choice.
+- A copy installed by a package manager says so instead of trying to update itself.
+
 ## 8.9.1
 
 ### Fixed

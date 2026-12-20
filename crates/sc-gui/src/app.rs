@@ -108,15 +108,20 @@ impl Devices {
         if std::env::var_os("SC_GUI_SHOTS").is_some() {
             return;
         }
-        let positions_known =
-            self.monitors.len() < 2 || self.monitors.iter().any(|m| m.x != 0 || m.y != 0);
+        let wayland = sc_core::desktop::Session::detect().wayland;
+        let positions_known = wayland
+            || self.monitors.len() < 2
+            || self.monitors.iter().any(|m| m.x != 0 || m.y != 0);
         if !positions_known {
             return;
         }
         for m in &self.monitors {
-            let Some(img) =
+            let img = if wayland {
+                crate::screenshot::capture_output(&m.id, 480)
+            } else {
                 crate::screenshot::capture_region(m.x, m.y, m.width as i32, m.height as i32, 480)
-            else {
+            };
+            let Some(img) = img else {
                 continue;
             };
             match self.previews.get_mut(&m.id) {
@@ -141,6 +146,21 @@ impl Devices {
         if !self.loaded && matches!(link, Link::Connected(_)) {
             self.refresh();
         }
+    }
+}
+
+/// Whether the screen is picked in the app. Elsewhere only the desktop's share
+/// dialog can.
+pub fn picks_screens() -> bool {
+    !sc_core::desktop::Session::detect().wayland || sc_capture::picks_screens()
+}
+
+/// Opens the desktop's own share dialog, whose answer replaces the screen
+/// picked in the app. The recorder forgets that one before it answers, so this
+/// copy of the settings must follow.
+pub fn ask_in_dialog(cfg: &mut sc_core::config::Config) {
+    if daemon::request(sc_core::ipc::Request::ChooseScreen).is_ok() {
+        cfg.capture.monitor_id.clear();
     }
 }
 
@@ -844,9 +864,7 @@ impl ScApp {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Choose the screen to record");
             if click.clicked() {
-                std::thread::spawn(|| {
-                    let _ = crate::daemon::request(sc_core::ipc::Request::ChooseScreen);
-                });
+                ask_in_dialog(&mut self.cfg);
             }
         }
     }

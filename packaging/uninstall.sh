@@ -24,12 +24,13 @@ rm -f "$DATA/applications/simpleclip.desktop"
 rm -f "$DATA/icons/hicolor/256x256/apps/simpleclip.png" "$DATA/icons/hicolor/scalable/apps/simpleclip.svg"
 rm -f "$CONF/autostart/simpleclip.desktop" "$CONF/systemd/user/simpleclip.service"
 
-# The Hyprland snippet and the line that sources it.
-rm -f "$CONF/hypr/simpleclip.conf"
-if [[ -f "$CONF/hypr/hyprland.conf" ]]; then
+# The Hyprland snippet and the line that loads it, in whichever language.
+rm -f "$CONF/hypr/simpleclip.conf" "$CONF/hypr/simpleclip.lua"
+[[ -f "$CONF/hypr/hyprland.conf" ]] &&
     sed -i '/# SimpleClip shortcuts (managed)/d; /simpleclip\.conf/d' "$CONF/hypr/hyprland.conf"
-    command -v hyprctl >/dev/null && hyprctl reload >/dev/null 2>&1 || true
-fi
+[[ -f "$CONF/hypr/hyprland.lua" ]] &&
+    sed -i '/-- SimpleClip shortcuts (managed)/d; /^pcall(require, "simpleclip")$/d' "$CONF/hypr/hyprland.lua"
+command -v hyprctl >/dev/null && hyprctl reload >/dev/null 2>&1 || true
 
 rm -rf "$CONF/simpleclip" "$DATA/simpleclip"
 echo "SimpleClip removed."

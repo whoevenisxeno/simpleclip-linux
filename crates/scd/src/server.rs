@@ -106,6 +106,17 @@ fn dispatch(req: Request, daemon: &Daemon) -> Response {
         }
         Request::ChooseScreen => {
             sc_capture::forget_screen();
+            // The dialog's answer replaces a screen picked in the app.
+            {
+                let mut cfg = daemon.config.write().unwrap();
+                if !cfg.capture.monitor_id.is_empty() {
+                    cfg.capture.monitor_id.clear();
+                    let saved = sc_core::config::Config::default_path().and_then(|p| cfg.save(&p));
+                    if let Err(e) = saved {
+                        tracing::warn!(error = %e, "couldn't save the settings");
+                    }
+                }
+            }
             let d = daemon.clone();
             std::thread::spawn(move || {
                 d.stop_capture();

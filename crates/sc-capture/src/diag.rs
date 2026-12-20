@@ -50,7 +50,7 @@ fn driver_version(driver: &str) -> Option<String> {
 
 /// One line for each graphics card and each connected screen on it, then one
 /// for the kernel and the session.
-pub fn graphics() -> Vec<String> {
+pub fn graphics(monitor_id: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let Ok(dir) = std::fs::read_dir("/sys/class/drm") else {
         return vec!["graphics: /sys/class/drm is not readable".into()];
@@ -105,7 +105,7 @@ pub fn graphics() -> Vec<String> {
         session.name,
         session.desktop,
         if session.wayland { "Wayland" } else { "X11" },
-        crate::Backend::detect().label()
+        crate::Backend::choose(monitor_id).label()
     ));
     lines
 }

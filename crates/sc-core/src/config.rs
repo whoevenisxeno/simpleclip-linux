@@ -372,12 +372,14 @@ impl Default for BufferSettings {
 }
 
 impl EncodeSettings {
-    /// The video bitrate actually used. HEVC holds the same picture in less, so
-    /// it is given about two thirds of what H.264 gets at the chosen quality.
+    /// The video bitrate actually used. HEVC and AV1 hold the same picture in
+    /// less, so they are given about two thirds and just over half of what H.264
+    /// gets at the chosen quality.
     pub fn video_kbps(&self) -> u32 {
         match self.codec {
             Codec::Hevc => (u64::from(self.bitrate_kbps) * 65 / 100) as u32,
-            _ => self.bitrate_kbps,
+            Codec::Av1 => (u64::from(self.bitrate_kbps) * 55 / 100) as u32,
+            Codec::H264 => self.bitrate_kbps,
         }
     }
 }
@@ -601,11 +603,13 @@ impl Config {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn hevc_is_given_about_two_thirds_of_the_h264_bitrate() {
+    fn newer_formats_are_given_less_bitrate() {
         let mut e = super::EncodeSettings::default();
         assert_eq!(e.video_kbps(), 8_000);
         e.codec = crate::encode::Codec::Hevc;
         assert_eq!(e.video_kbps(), 5_200);
+        e.codec = crate::encode::Codec::Av1;
+        assert_eq!(e.video_kbps(), 4_400);
     }
 
     use super::*;

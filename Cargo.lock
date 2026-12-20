@@ -3390,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "sc"
-version = "8.9.1"
+version = "8.10.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3401,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "sc-capture"
-version = "8.9.1"
+version = "8.10.0"
 dependencies = [
  "ashpd",
  "crossbeam-channel",
@@ -3417,12 +3417,14 @@ dependencies = [
  "thiserror 2.0.19",
  "tracing",
  "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "x11rb",
 ]
 
 [[package]]
 name = "sc-core"
-version = "8.9.1"
+version = "8.10.0"
 dependencies = [
  "crossbeam-channel",
  "directories",
@@ -3450,7 +3452,7 @@ dependencies = [
 
 [[package]]
 name = "sc-ffmpeg"
-version = "8.9.1"
+version = "8.10.0"
 dependencies = [
  "ab_glyph",
  "crossbeam-channel",
@@ -3462,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "sc-gui"
-version = "8.9.1"
+version = "8.10.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -3475,6 +3477,7 @@ dependencies = [
  "png 0.18.1",
  "rfd",
  "rodio",
+ "sc-capture",
  "sc-core",
  "sc-ffmpeg",
  "serde",
@@ -3541,7 +3544,7 @@ dependencies = [
 
 [[package]]
 name = "scd"
-version = "8.9.1"
+version = "8.10.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3568,6 +3571,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "wayland-client",
+ "zbus",
 ]
 
 [[package]]

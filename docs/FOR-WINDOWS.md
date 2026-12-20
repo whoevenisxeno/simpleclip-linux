@@ -52,3 +52,14 @@ holds the full diff to copy (`git log -- docs/FOR-WINDOWS.md`).
 ### `sc --help` has no descriptions
 - **File:** `crates/sc/src/main.rs`
 - **Fix:** a doc comment on every command and on the less obvious flags.
+
+### AV1 can be chosen but never records
+- **Files:** `crates/sc-ffmpeg/src/lib.rs` (`encode_order`, new `AV1_ORDER`), `crates/sc-core/src/encode.rs` (`Codec::label`), `crates/sc-core/src/config.rs` (`video_kbps`), `crates/sc-gui/src/screens/settings.rs` (`quality`), `crates/sc-gui/src/screens/dashboard.rs`
+- **Bug:** `codec = "av1"` is accepted in the config, but its encoder list is empty, so H.264 is always recorded.
+- **Fix:** list the AV1 encoders (on Windows `av1_nvenc`, `av1_amf`, `av1_qsv`), give AV1 55% of the H.264 bitrate, and offer it under Video format. A card without AV1 falls back to H.264 as HEVC does.
+- **Not tried yet** on a card that encodes AV1.
+
+### Picking another monitor doesn't start a recorder that failed to start
+- **Files:** `crates/scd/src/state.rs` (`apply_config`, new `capturing`), `crates/scd/src/main.rs` (the retry loop)
+- **Bug:** a settings change only restarts a pipeline that is running. If restarting on a new monitor failed, choosing a working one does nothing until the recorder is restarted.
+- **Fix:** also start when the state is `NeedsConsent` and the monitor changed. The start-up retry loop stops once something else got capture going.

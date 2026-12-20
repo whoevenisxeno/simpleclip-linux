@@ -13,7 +13,7 @@ uninstaller at `~/.local/share/simpleclip/uninstall.sh`. No root.
 ## Starting the daemon at login
 
 The daemon keeps this in step with the Settings toggle by itself: on Hyprland the managed
-`~/.config/hypr/simpleclip.conf` gets an `exec-once`, elsewhere an XDG autostart entry is written to
+`~/.config/hypr/simpleclip.lua` (or `.conf`) starts it, elsewhere an XDG autostart entry is written to
 `~/.config/autostart/simpleclip.desktop`. If your session runs neither, use the systemd unit:
 
 ```
@@ -52,7 +52,11 @@ python3 packaging/addons/publish.py --push   # and push it
 the catalog from this repository's `addons` branch and checks each download against its SHA-256.
 The previous package of each add-on stays on the branch.
 
+## Arch package
+
+`packaging/aur/PKGBUILD` builds the tagged release. After tagging, set `pkgver`, run `updpkgsums` and
+`makepkg --printsrcinfo > .SRCINFO`, and push both files to the AUR.
+
 ## Planned
 
-- AUR package
 - AppImage / Flatpak

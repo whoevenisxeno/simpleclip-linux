@@ -2,7 +2,7 @@
 //! VA-API (or other) encoder, an MP4. Reports how much CPU it took.
 //!   cargo run --release -p sc-capture --example record_screen -- /tmp/screen.mp4 10
 //! With `SC_DMABUF=1` the picture stays on the graphics card (DMA-BUF), as the
-//! recorder does when it can. Uses the saved screen-share choice if there is
+//! recorder does when it can. `SC_SCREEN=DP-1` picks a screen. Uses the saved screen-share choice if there is
 //! one, otherwise pops the share dialog.
 
 use sc_core::encode::{Codec, Wanted};
@@ -25,7 +25,7 @@ fn main() {
     let mut cap = sc_capture::start_idle(
         None,
         &sc_capture::Options {
-            monitor_id: String::new(),
+            monitor_id: std::env::var("SC_SCREEN").unwrap_or_default(),
             show_cursor: true,
             fullscreen_fallback: None,
             fps: 60,

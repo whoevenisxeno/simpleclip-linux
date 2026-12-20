@@ -79,11 +79,17 @@ const HEVC_ORDER: &[(EncoderKind, &str)] = &[
     (EncoderKind::Nvenc, "hevc_nvenc"),
 ];
 
+/// AV1, also on the graphics card only.
+const AV1_ORDER: &[(EncoderKind, &str)] = &[
+    (EncoderKind::Vaapi, "av1_vaapi"),
+    (EncoderKind::Nvenc, "av1_nvenc"),
+];
+
 pub(crate) fn encode_order(codec: Codec) -> &'static [(EncoderKind, &'static str)] {
     match codec {
         Codec::H264 => ENCODE_ORDER,
         Codec::Hevc => HEVC_ORDER,
-        Codec::Av1 => &[],
+        Codec::Av1 => AV1_ORDER,
     }
 }
 

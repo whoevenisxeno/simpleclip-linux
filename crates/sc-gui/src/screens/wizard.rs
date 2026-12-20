@@ -206,9 +206,8 @@ fn recording(app: &mut ScApp, ui: &mut Ui) {
         "Sensible defaults are already chosen.",
     );
     widgets::section(ui, None, |s| {
-        // On Wayland the desktop's own share dialog picks the screen; on X11
-        // SimpleClip records the one chosen here.
-        if !sc_core::desktop::Session::detect().wayland && app.devices.monitors.len() > 1 {
+        // Where only the desktop's share dialog can pick a screen, it asks.
+        if crate::app::picks_screens() && app.devices.monitors.len() > 1 {
             s.full("", |ui| {
                 let p = pal_ui(ui);
                 ui.label(RichText::new("Which screen?").size(14.0).color(p.text));

@@ -42,12 +42,13 @@ impl Daemon {
     }
 
     pub fn apply_config(&self, new: Config) {
-        let needs_restart = {
+        let (needs_restart, other_screen) = {
             let old = self.config.read().unwrap();
-            old.capture != new.capture
+            let restart = old.capture != new.capture
                 || !old.audio.same_capture_as(&new.audio)
                 || old.buffer != new.buffer
-                || old.encode != new.encode
+                || old.encode != new.encode;
+            (restart, old.capture.monitor_id != new.capture.monitor_id)
         };
         crate::lin::set_autostart(new.general.autostart);
         crate::hotkeys::sync(&new);
@@ -57,7 +58,9 @@ impl Daemon {
             p.set_sync_offset_ms(new.audio.sync_offset_ms);
         }
         self.set_config(new);
-        if needs_restart && self.pipeline.lock().unwrap().is_some() {
+        // Picking a screen also gets a recorder going that failed to start.
+        let failed = self.capture_state() == CaptureState::NeedsConsent;
+        if (needs_restart && self.capturing()) || (other_screen && failed) {
             tracing::info!("capture settings changed; restarting pipeline");
             let d = self.clone();
             std::thread::spawn(move || {
@@ -87,6 +90,10 @@ impl Daemon {
                 false
             }
         }
+    }
+
+    pub fn capturing(&self) -> bool {
+        self.pipeline.lock().unwrap().is_some()
     }
 
     pub fn stop_capture(&self) {

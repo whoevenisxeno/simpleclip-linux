@@ -199,7 +199,7 @@ impl Pipeline {
             mic_device: cfg.audio.mic_device.clone().unwrap_or_default(),
             // Pictures that never leave the graphics card, when the encoder
             // can take them.
-            dmabuf: sc_capture::Backend::detect() == sc_capture::Backend::Portal
+            dmabuf: sc_capture::Backend::detect() != sc_capture::Backend::X11
                 && Encoder::dmabuf_works(cfg.encode.codec),
         };
         let cap = sc_capture::start(vtx.clone(), audio_tx, &opts).context("starting capture")?;
@@ -244,7 +244,11 @@ impl Pipeline {
             Err(None) => bail!("no video encoder"),
         };
         if codec != cfg.encode.codec {
-            tracing::warn!("this graphics card can't record HEVC; using H.264");
+            tracing::warn!(
+                wanted = cfg.encode.codec.label(),
+                using = codec.label(),
+                "this graphics card can't record the chosen format"
+            );
         }
         let encoder_kind = venc.kind();
         let gpu_convert = venc.takes_bgra();

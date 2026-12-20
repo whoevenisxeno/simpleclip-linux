@@ -30,7 +30,8 @@ the same on every machine.
 ## D-0003 · Wayland first; shortcuts are the compositor's job
 
 There is no portable way for an app to grab a key on Wayland. Hyprland gets managed
-binds (the app writes `~/.config/hypr/simpleclip.conf` and sources it once), KDE and
+binds (the app writes `~/.config/hypr/simpleclip.lua`, or `.conf` on versions that read
+that, and has the main config load it once), KDE and
 GNOME get the GlobalShortcuts portal, and anything else documents the three `sc`
 commands to bind. A shortcut the compositor already owns can not be recorded in the
 app's own recorder, because the compositor never passes that key on.
@@ -39,8 +40,8 @@ app's own recorder, because the compositor never passes that key on.
 
 `PersistMode::ExplicitlyRevoked` plus the restore token (stored in
 `~/.local/share/simpleclip/screencast-token`). Settings has a "Choose..." button that
-forgets the token and asks again. There is no in-app display picker, because the
-portal owns that choice.
+forgets the token and asks again. Where the compositor has wlr-screencopy, D-0007
+comes first.
 
 ## D-0005 · The shared clock starts when the first frame is ready
 
@@ -53,3 +54,18 @@ minutes ahead of video.
 
 `ffmpeg-next` 9.0 against the distro's FFmpeg 9. Its enum matches break on a
 mismatched major version, so the crate version follows the FFmpeg the distro ships.
+
+## D-0007 · The compositor is asked directly where it allows it
+
+With `wlr-screencopy` (Hyprland, sway, niri, river, ...) a screen can be read by name
+without the portal, so the app has its own picker. `Backend::choose` decides: a screen
+picked in the app (`monitor-id`) is read directly; with none picked, an earlier answer to
+the share dialog still holds; a fresh install records the first screen. Screens it can't
+take as they are (rotated, 10-bit) fall back to the portal. Pictures arrive in our own
+linear DMA-BUFs, made with libgbm, which is loaded at run time so it is not a dependency.
+
+## D-0008 · What is in front, per desktop
+
+Hyprland, sway and niri are asked with their own tools. KWin only tells its scripts, so a
+small one is loaded over D-Bus and reports back. GNOME and the rest tell nobody, but the X
+server behind XWayland does, and most games run there.

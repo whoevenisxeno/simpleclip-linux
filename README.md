@@ -73,8 +73,8 @@ The mint tick means saved, the red cross means it did not work, and both sit on 
 frames as the logo. The card can go in any corner or the center, be one line, or be off. The save
 sound is a camera shutter, SimpleClip's own three rising notes, or your own WAV file.
 
-On Wayland your desktop asks once which screen to share, and remembers. On X11 you pick the screen
-in Settings.
+You pick the screen in the app, from live pictures of each one. KDE and GNOME only allow that through
+their own share dialog, which asks once and remembers.
 
 ## What you get
 
@@ -157,9 +157,9 @@ accent colour on top: the buttons, the sidebar and the C in the logo follow it.
 | | |
 |---|---|
 | **Hardware encoding** | VA-API (AMD, Intel), NVENC (NVIDIA), then software x264. The first that works. |
-| **Light on your PC** | With VA-API (AMD, Intel) the picture never leaves the graphics card: the compositor hands it over as a DMA-BUF, and the card converts and encodes it. HEVC makes clips smaller still. A still screen is encoded only twice a second, and on Hyprland and sway it can record only while a game is open. |
+| **Light on your PC** | With VA-API (AMD, Intel) the picture never leaves the graphics card: the compositor hands it over as a DMA-BUF, and the card converts and encodes it. HEVC makes clips smaller still, and AV1 more so. A still screen is encoded only twice a second, and it can record only while a game is open. |
 | **Audio** | Game and app sound through PipeWire plus an optional microphone, mixed or on its own track, with a sound timing control. |
-| **Hotkeys** | <kbd>Alt</kbd>+<kbd>F10</kbd> save, <kbd>Alt</kbd>+<kbd>F9</kbd> screenshot, <kbd>Alt</kbd>+<kbd>F8</kbd> open or minimise. Registered with your desktop, so nothing needs root: managed binds on Hyprland, the GlobalShortcuts portal on KDE, GNOME and COSMIC. |
+| **Hotkeys** | <kbd>Alt</kbd>+<kbd>F10</kbd> save, <kbd>Alt</kbd>+<kbd>F9</kbd> screenshot, <kbd>Alt</kbd>+<kbd>F8</kbd> open or minimise. Registered with your desktop, so nothing needs root: managed binds on Hyprland (where the app also opens floating, and the same key puts it away), the GlobalShortcuts portal on KDE, GNOME and COSMIC. |
 | **Frame rates** | 30, 60, 120, 144, 165 and 240. |
 | **Presets** | Balanced, Light, Sharp and your own. |
 | **Your stats** | Clips saved, space used, day streak, last 14 days and top games, counted on your PC. |
@@ -207,7 +207,7 @@ buffer:    30s (98% full)
 monitor:   captured display (1920x1080)
 encoder:   Vaapi
 drift:     0.0 ms
-daemon:    v8.9.1
+daemon:    v8.10.0
 
 > sc save
 saved /home/you/Videos/SimpleClip/2026-12-17/sc-cs2-20261217-182103.mp4 (11.9s)
@@ -238,7 +238,7 @@ What a fresh install writes, printed by the code itself. Comments added by hand.
 
 ```toml
 [capture]
-monitor-id = ""               # X11 only; on Wayland the share dialog picks the screen
+monitor-id = ""               # such as "DP-1"; empty is the first one, or the share dialog's choice
 show-cursor = true
 target-fps = 60
 fullscreen-fallback = "auto"  # Windows only, unused here
@@ -291,7 +291,7 @@ theme = "system"              # SimpleClip black. Or auto, midnight, graphite, e
 share-prompt = true
 discord-presence = true
 notify = true
-games-only = false            # Hyprland and sway; ignored where the front window can't be seen
+games-only = false            # ignored where the front window can't be seen
 extra-games = []
 autostart = true
 setup-complete = false
@@ -337,16 +337,18 @@ fps); the rest is sound. Other encoders (NVENC, x264) and X11 still go through m
 
 Being straight about this so you don't hit it by surprise:
 
-- **Tested on one setup.** Everything was run on Hyprland with an AMD card. The NVENC path, the KDE,
-  GNOME and COSMIC shortcut portal, X11 capture on a real X11 desktop and the save card on other
-  compositors are written but have not been run on real systems.
-- **Game names, the Discord status and "record only while a game is open" need Hyprland or sway**,
-  the only desktops that can say which window is in front. Elsewhere clips are named without a game
-  and recording never rests.
+- **Tested on one setup.** Everything was run on Hyprland with an AMD card, and recording and game
+  detection on sway too. The shortcuts for a Hyprland still on `hyprland.conf` were rewritten without
+  one to run them on. Game detection on KDE was tried in a virtual KWin session. NVENC, AV1 (no
+  card here encodes it), the KDE, GNOME and COSMIC shortcut portal, niri, X11 capture on a real X11
+  desktop and the save card on other compositors are written but have not been run on real systems.
+- **GNOME and COSMIC only show games that run through XWayland.** That is most Steam, Proton and Wine
+  games. For a native Wayland game, clips are named without it, and "record only while a game is
+  open" does not see it.
+- **Rotated and HDR (10-bit) screens go through the share dialog**, not the in-app picker.
 - **A shortcut your desktop already owns can't be recorded in the app**, because the desktop never
   passes that key on. Type it in `config.toml`, or pick a free one.
-- **MP4 with H.264 or HEVC only.** The config has a `container` field and `codec = "av1"`, but MKV
-  and AV1 recording are not implemented. Edited and compressed copies are always H.264.
+- **MP4 only.** The config has a `container` field, but MKV is not implemented. Edited and compressed copies are always H.264.
 - **`post_save_hook` is in the config but does nothing.**
 - **`ram-cap-mb` is only used to estimate and validate the buffer size**, it is not a hard limit.
 - **Quick trims and `sc trim` cut on keyframes.** With the default 2 second keyframe spacing at
@@ -354,8 +356,8 @@ Being straight about this so you don't hit it by surprise:
 - **Several audio tracks are mixed into one when you save an edit.**
 - **Game events has no Rainbow Six Siege or League of Legends here.** On Windows both read the
   game's screen through Windows APIs.
-- **No prebuilt packages yet** (AUR, AppImage, Flatpak). Release tarballs are built against current
-  Arch.
+- **No AppImage or Flatpak yet.** Release tarballs are built against current Arch, and there is a
+  `PKGBUILD` in `packaging/aur`.
 
 ## Build from source
 
@@ -373,7 +375,7 @@ The add-ons are built and packed by `packaging/addons/build.py`, which writes th
 | Crate | What it is |
 |---|---|
 | `sc-core` | config, the IPC messages, the ring buffer, the logo |
-| `sc-capture` | the screen through the ScreenCast portal and PipeWire (or X11), desktop sound and the microphone |
+| `sc-capture` | the screen through wlr-screencopy, or the ScreenCast portal and PipeWire (or X11), desktop sound and the microphone |
 | `sc-ffmpeg` | encoders, muxing, edit rendering, trim, thumbnails |
 | `scd` | the background service: pipeline, tray, shortcuts, save card, IPC server |
 | `sc` | the command line client |

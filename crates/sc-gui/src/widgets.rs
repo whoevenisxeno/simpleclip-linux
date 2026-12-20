@@ -1317,7 +1317,12 @@ pub fn monitor_picker(
         .find(|m| m.primary)
         .map(|m| m.id.clone())
         .unwrap_or_default();
-    let active = if selected.is_empty() || !monitors.iter().any(|m| m.id == *selected) {
+    // Recording what was picked in the desktop's share dialog: none of these.
+    let dialog = sc_core::desktop::Session::detect().wayland
+        && sc_capture::Backend::choose(selected) == sc_capture::Backend::Portal;
+    let active = if dialog {
+        String::new()
+    } else if selected.is_empty() || !monitors.iter().any(|m| m.id == *selected) {
         primary_id
     } else {
         selected.clone()
@@ -1376,16 +1381,19 @@ pub fn monitor_picker(
             };
             ui.painter()
                 .rect_stroke(frame, Rounding::same(10.0), Stroke::new(width, stroke));
-            let badge = Rect::from_min_size(frame.left_top() + vec2(8.0, 8.0), vec2(22.0, 22.0));
-            ui.painter()
-                .rect_filled(badge, Rounding::same(7.0), Color32::from_black_alpha(170));
-            ui.painter().text(
-                badge.center(),
-                Align2::CENTER_CENTER,
-                &m.id,
+            let id = ui.painter().layout_no_wrap(
+                m.id.clone(),
                 FontId::new(12.0, theme::semibold()),
                 Color32::WHITE,
             );
+            let badge = Rect::from_min_size(
+                frame.left_top() + vec2(8.0, 8.0),
+                vec2((id.size().x + 12.0).max(22.0), 22.0),
+            );
+            ui.painter()
+                .rect_filled(badge, Rounding::same(7.0), Color32::from_black_alpha(170));
+            ui.painter()
+                .galley(badge.center() - id.size() / 2.0, id, Color32::WHITE);
             if on {
                 let tag = "Recording this screen";
                 let galley = ui.painter().layout_no_wrap(

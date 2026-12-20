@@ -96,6 +96,71 @@ pub struct Grabber {
     cursor: bool,
 }
 
+/// The window in front on an X display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveWindow {
+    /// Empty when the window has none.
+    pub class: String,
+    pub pid: Option<u32>,
+    pub fullscreen: bool,
+}
+
+/// The X window in front. Also works for XWayland, where it is `None` while a
+/// native Wayland window has the focus.
+pub fn active_window() -> Option<ActiveWindow> {
+    use x11rb::protocol::xproto::AtomEnum;
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let atom = |name: &str| {
+        Some(
+            conn.intern_atom(false, name.as_bytes())
+                .ok()?
+                .reply()
+                .ok()?
+                .atom,
+        )
+    };
+    let longs = |window, prop, kind: u32| -> Option<Vec<u32>> {
+        let r = conn
+            .get_property(false, window, prop, kind, 0, 64)
+            .ok()?
+            .reply()
+            .ok()?;
+        let values = r.value32()?.collect();
+        Some(values)
+    };
+    let window = *longs(root, atom("_NET_ACTIVE_WINDOW")?, AtomEnum::WINDOW.into())?.first()?;
+    if window == 0 {
+        return None;
+    }
+    let class = conn
+        .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+        .ok()?
+        .reply()
+        .ok()?;
+    let class = class_of(&class.value).unwrap_or_default();
+    let pid = longs(window, atom("_NET_WM_PID")?, AtomEnum::CARDINAL.into())
+        .and_then(|v| v.first().copied())
+        .filter(|p| *p > 0);
+    let full = atom("_NET_WM_STATE_FULLSCREEN")?;
+    let fullscreen = longs(window, atom("_NET_WM_STATE")?, AtomEnum::ATOM.into())
+        .is_some_and(|v| v.contains(&full));
+    Some(ActiveWindow {
+        class,
+        pid,
+        fullscreen,
+    })
+}
+
+/// The class half of `WM_CLASS` (`instance\0class\0`).
+fn class_of(raw: &[u8]) -> Option<String> {
+    raw.split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .take(2)
+        .last()
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+}
+
 /// Monitors as RandR reports them: name (such as `DP-1`), area and primary.
 pub fn monitors() -> Result<Vec<(String, Area, bool)>> {
     let (conn, screen) = x11rb::connect(None).map_err(xerr)?;
@@ -308,5 +373,17 @@ impl Grabber {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::class_of;
+
+    #[test]
+    fn the_class_is_the_second_name() {
+        assert_eq!(class_of(b"gl\0GLXgears\0").as_deref(), Some("GLXgears"));
+        assert_eq!(class_of(b"only\0").as_deref(), Some("only"));
+        assert_eq!(class_of(b""), None);
     }
 }
