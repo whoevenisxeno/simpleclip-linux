@@ -25,15 +25,24 @@ fn save_token(token: &str) {
     }
 }
 
-/// Forget the remembered screen, so the next start asks again. The empty file
-/// that stays says the share dialog is wanted (see `Backend::choose`).
-pub fn forget_token() {
-    save_token("");
+/// Says the share dialog was asked for by hand. A token alone does not: older
+/// versions had no other way, so everyone has one.
+fn asked_path() -> Option<PathBuf> {
+    token_path().map(|p| p.with_file_name("share-dialog"))
 }
 
-/// Whether the share dialog was used to pick a screen, or asked for.
+/// Forget the remembered screen, so the next start asks again, and keep to the
+/// share dialog from now on (see `Backend::choose`).
+pub fn forget_token() {
+    save_token("");
+    if let Some(p) = asked_path() {
+        let _ = std::fs::write(p, "");
+    }
+}
+
+/// Whether the share dialog was asked for, to record a window for example.
 pub fn dialog_chosen() -> bool {
-    token_path().is_some_and(|p| p.exists())
+    asked_path().is_some_and(|p| p.exists())
 }
 
 pub async fn run(

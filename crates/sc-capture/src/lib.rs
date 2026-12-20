@@ -102,8 +102,9 @@ impl Backend {
     }
 
     /// The backend for recording `monitor_id`. On Wayland a screen picked in
-    /// the app is read directly where the compositor allows it. With none
-    /// picked, a choice made in the share dialog still holds.
+    /// the app (or the first one) is read directly where the compositor allows
+    /// it, so nothing is asked at start-up. The share dialog is only used when
+    /// it was asked for.
     pub fn choose(monitor_id: &str) -> Self {
         match Self::detect() {
             Self::Portal

@@ -207,7 +207,7 @@ buffer:    30s (98% full)
 monitor:   captured display (1920x1080)
 encoder:   Vaapi
 drift:     0.0 ms
-daemon:    v8.10.2
+daemon:    v8.10.3
 
 > sc save
 saved /home/you/Videos/SimpleClip/2026-12-17/sc-cs2-20261217-182103.mp4 (11.9s)
@@ -238,7 +238,7 @@ What a fresh install writes, printed by the code itself. Comments added by hand.
 
 ```toml
 [capture]
-monitor-id = ""               # such as "DP-1"; empty is the first one, or the share dialog's choice
+monitor-id = ""               # such as "DP-1"; empty is the first one
 show-cursor = true
 target-fps = 60
 fullscreen-fallback = "auto"  # Windows only, unused here

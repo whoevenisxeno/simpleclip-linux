@@ -2,6 +2,11 @@
 
 Versions: a big update raises the first number, a minor update the middle one, and a bug fix the last one.
 
+## 8.10.3
+
+### Changed
+- No more share dialog at start-up on Hyprland, sway, niri and the like, also after updating from a version that used it. SimpleClip records the screen picked in Settings > Capture, or the first one. If you recorded a single window through the dialog, choose it there again.
+
 ## 8.10.2
 
 ### Fixed

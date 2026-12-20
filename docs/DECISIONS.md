@@ -59,8 +59,9 @@ mismatched major version, so the crate version follows the FFmpeg the distro shi
 
 With `wlr-screencopy` (Hyprland, sway, niri, river, ...) a screen can be read by name
 without the portal, so the app has its own picker. `Backend::choose` decides: a screen
-picked in the app (`monitor-id`) is read directly; with none picked, an earlier answer to
-the share dialog still holds; a fresh install records the first screen. Screens it can't
+picked in the app (`monitor-id`) is read directly; with none picked, the first screen is.
+The share dialog is used only when asked for with "Choose...", to record a window: its
+answer is not always remembered across a restart, so it must not be the default. Screens it can't
 take as they are (rotated, 10-bit) fall back to the portal. Pictures arrive in our own
 linear DMA-BUFs, made with libgbm, which is loaded at run time so it is not a dependency.
 
