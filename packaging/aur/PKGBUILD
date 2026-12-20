@@ -15,7 +15,7 @@ optdepends=('libva-mesa-driver: recording on AMD cards'
             'xdg-desktop-portal: shortcuts, and recording on KDE and GNOME')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('b18bdda58a385db2ef83168f0ed6788986006e6763416f63a9d700580862335b')
 
 prepare() {
   cd "simpleclip-linux-$pkgver"
