@@ -2,6 +2,11 @@
 
 Versions: a big update raises the first number, a minor update the middle one, and a bug fix the last one.
 
+## 8.10.1
+
+### Fixed
+- On Hyprland, add-on windows such as Sharing open floating too, centred like the app.
+
 ## 8.10.0
 
 ### Added
