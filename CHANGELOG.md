@@ -2,7 +2,7 @@
 
 Versions: a big update raises the first number, a minor update the middle one, and a bug fix the last one.
 
-## Unreleased
+## 8.9.1
 
 ### Fixed
 - A test copy of SimpleClip (with `SC_HOME` set) starts its own recorder instead of talking to the one you have running.

@@ -207,7 +207,7 @@ buffer:    30s (98% full)
 monitor:   captured display (1920x1080)
 encoder:   Vaapi
 drift:     0.0 ms
-daemon:    v8.9.0
+daemon:    v8.9.1
 
 > sc save
 saved /home/you/Videos/SimpleClip/2026-12-17/sc-cs2-20261217-182103.mp4 (11.9s)
