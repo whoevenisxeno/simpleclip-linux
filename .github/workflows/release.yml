@@ -32,4 +32,4 @@ jobs:
           git config --global --add safe.directory "$PWD"
           # The release notes are the changelog entry for this version.
           awk -v v="## $ver" '$0==v{f=1;next} /^## /{f=0} f' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" "simpleclip-$ver-linux-x86_64.tar.gz" --title "SimpleClip $ver" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" "simpleclip-$ver-linux-x86_64.tar.gz" --title "SimpleClip $ver-l" --notes-file notes.md
