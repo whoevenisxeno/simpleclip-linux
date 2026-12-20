@@ -13,8 +13,11 @@ use std::sync::OnceLock;
 /// The app window's Wayland app id.
 const APP: &str = "simpleclip";
 const APP_CLASS: &str = "class:^(simpleclip)$";
-/// Add-on pages, such as `simpleclip-share`, open in windows of their own.
-const ADDONS: &str = "^(simpleclip-.+)$";
+/// Add-on pages open in windows of their own, named after the app. Their class
+/// is `simpleclip-<add-on>`, or empty: Sharing is built without one. The title
+/// alone would also catch a browser showing a page about SimpleClip.
+const ADDON_CLASS: &str = "^(simpleclip-.+)?$";
+const ADDON_TITLE: &str = "^(SimpleClip - .+)$";
 const HIDDEN: &str = "special:simpleclip";
 /// The size the app opens at (see sc-gui).
 const SIZE: (u32, u32) = (1080, 720);
@@ -89,14 +92,16 @@ fn conf_file(binds: &[Bind], sc: &str, scd: Option<&str>, new_rules: bool) -> St
     if new_rules {
         out.push_str(&format!(
             "windowrule = match:class ^({APP})$, float on, size {w} {h}, center on\n\
-             windowrule = match:class {ADDONS}, float on, center on\n"
+             windowrule = match:class {ADDON_CLASS}, match:title {ADDON_TITLE}, float on, center on\n"
         ));
     } else {
         for rule in ["float", &format!("size {w} {h}"), "center"] {
             out.push_str(&format!("windowrulev2 = {rule}, {APP_CLASS}\n"));
         }
         for rule in ["float", "center"] {
-            out.push_str(&format!("windowrulev2 = {rule}, class:{ADDONS}\n"));
+            out.push_str(&format!(
+                "windowrulev2 = {rule}, class:{ADDON_CLASS}, title:{ADDON_TITLE}\n"
+            ));
         }
     }
     for b in binds {
@@ -121,7 +126,7 @@ fn lua_file(binds: &[Bind], sc: &str, scd: Option<&str>) -> String {
     out.push_str(&format!(
         "hl.window_rule({{ name = \"{APP}\", match = {{ class = \"^({APP})$\" }}, \
          float = true, size = {{ {w}, {h} }}, center = true }})\n\
-         hl.window_rule({{ name = \"{APP}-addons\", match = {{ class = \"{ADDONS}\" }}, \
+         hl.window_rule({{ name = \"{APP}-addons\", match = {{ class = \"{ADDON_CLASS}\", title = \"{ADDON_TITLE}\" }}, \
          float = true, center = true }})\n"
     ));
     for b in binds {
@@ -308,7 +313,7 @@ mod tests {
         assert!(lua.contains(r#"hl.bind("dead_grave", hl.dsp.exec_cmd("/bin/sc open"))"#));
         assert!(lua.contains(r#"hl.bind("CTRL + ALT + g", hl.dsp.exec_cmd("/bin/sc save"))"#));
         assert_eq!(lua.matches("hl.bind(").count(), 3);
-        assert!(lua.contains(r#"class = "^(simpleclip-.+)$" }, float = true"#));
+        assert!(lua.contains(r#"title = "^(SimpleClip - .+)$" }, float = true"#));
         let conf = conf_file(&binds, "/bin/sc", None, true);
         assert!(conf.contains("bind = , dead_grave, exec, /bin/sc open\n"));
         assert!(conf.contains("bind = CTRL ALT, g, exec, /bin/sc save\n"));

@@ -2,6 +2,11 @@
 
 Versions: a big update raises the first number, a minor update the middle one, and a bug fix the last one.
 
+## 8.10.2
+
+### Fixed
+- The Sharing window really opens floating on Hyprland. 8.10.1 looked for a window name it does not have.
+
 ## 8.10.1
 
 ### Fixed
